@@ -87,6 +87,17 @@ npm install @capacitor/app
 npx cap sync
 ```
 
+## 2d. Plugin für das Teilen-Menü
+
+Die Android-WebView kennt das Teilen-Menü des Browsers nicht. Ohne dieses Plugin
+kopiert „Liste teilen“ den Text nur in die Zwischenablage. `@capacitor/share` ist
+im Projekt schon eingetragen, es braucht nur einen neuen APK-Build:
+
+```bash
+npm install
+npx cap sync
+```
+
 ## 3. Berechtigungen (Android 12+)
 
 In `android/app/src/main/AndroidManifest.xml` innerhalb von `<manifest>`:

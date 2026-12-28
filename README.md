@@ -34,3 +34,21 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Bilderkennung einrichten (optional)
+
+In Vercel unter *Settings → Environment Variables* eintragen und neu deployen:
+
+| Variable | Wert |
+|---|---|
+| `GEMINI_API_KEY` | Schlüssel aus Google AI Studio |
+| `AI_ACCESS_CODE` | frei gewählter Code, der danach in der App unter *Einstellungen → Bilderkennung* eingetragen wird |
+| `GEMINI_MODEL` | optional, Standard `gemini-3.8-flash` |
+
+## Lokal gegen Testdaten entwickeln
+
+Mit laufenden Firebase-Emulatoren (Firestore auf 8080, Storage auf 9199):
+
+```bash
+NEXT_PUBLIC_FIREBASE_EMULATOR=1 npm run dev
+```

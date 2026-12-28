@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from 'react';
+import { BACK_EVENT } from './useBackToClose';
 
 // Fängt in der Android-App die Zurück-Geste / den Zurück-Button ab und
 // navigiert im App-Verlauf zurück, statt die App zu schließen.
@@ -13,6 +14,8 @@ export default function BackButtonHandler() {
     let remove: (() => void) | undefined;
     const handle = App.addListener('backButton', () => {
       // Überall zurück navigieren; nur am Dashboard-Root die App schließen.
+      const handled = !window.dispatchEvent(new CustomEvent(BACK_EVENT, { cancelable: true }));
+      if (handled) return;
       if (window.location.pathname !== '/') {
         window.history.back();
       } else {

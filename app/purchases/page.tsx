@@ -63,7 +63,7 @@ export default function PurchasesPage() {
       <div className="max-w-3xl mx-auto">
         <div className="flex justify-between items-center mb-6">
           <h1 className="text-2xl font-bold text-slate-800">🧾 Käufe & Garantie</h1>
-          <Link href="/" className="text-orange-600 font-medium hover:underline">← Dashboard</Link>
+          <Link href="/" className="text-orange-600 font-medium hover:underline whitespace-nowrap shrink-0">← Dashboard</Link>
         </div>
 
         {/* Übersicht */}
@@ -71,7 +71,7 @@ export default function PurchasesPage() {
           <div>
             <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Erfasster Warenwert</p>
             <p className="text-3xl font-black text-slate-900">{totalValue.toFixed(2)} <span className="text-lg font-bold text-slate-500">CHF</span></p>
-            <p className="text-xs text-slate-500 mt-1">{sorted.length} Käufe mit Preis oder Kaufdatum erfasst</p>
+            <p className="text-xs text-slate-500 mt-1">{sorted.length} {sorted.length === 1 ? 'Kauf' : 'Käufe'} mit Preis oder Kaufdatum</p>
           </div>
           <label className="flex items-center gap-2 cursor-pointer bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">
             <input type="checkbox" checked={onlyWithWarranty} onChange={(e) => setOnlyWithWarranty(e.target.checked)} className="w-4 h-4 rounded text-orange-500" />
@@ -82,7 +82,7 @@ export default function PurchasesPage() {
         {sorted.length === 0 ? (
           <div className="text-center py-12 bg-white rounded-xl border border-slate-200 border-dashed">
             <p className="text-slate-400 font-medium mb-2">Noch keine Käufe erfasst.</p>
-            <p className="text-xs text-slate-400 max-w-sm mx-auto">Trage bei einem Item unter „Bearbeiten → Garantie &amp; Beleg" Preis und Kaufdatum ein, dann erscheint es hier.</p>
+            <p className="text-xs text-slate-400 max-w-sm mx-auto">Trage bei einem Item unter „Bearbeiten → Kaufdaten und Garantie“ Preis und Kaufdatum ein, dann erscheint es hier.</p>
           </div>
         ) : (
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 divide-y divide-slate-100 overflow-hidden">
@@ -94,7 +94,7 @@ export default function PurchasesPage() {
                     {item.imageUrl ? <img src={item.imageUrl} alt={item.name} className="w-full h-full object-contain mix-blend-multiply" /> : <span className="opacity-40">📦</span>}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <p className="font-bold text-slate-900 truncate group-hover:text-orange-700 transition">{item.name}</p>
+                    <p className="font-bold text-slate-900 line-clamp-2 break-words group-hover:text-orange-700 transition">{item.name}</p>
                     <div className="flex flex-wrap items-center gap-2 mt-1">
                       {item.purchaseDate && (
                         <span className="text-[10px] text-slate-500">Gekauft: {new Date(item.purchaseDate).toLocaleDateString('de-CH')}</span>

@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { db, storage } from '../../../lib/firebase';
 import { collection, addDoc, getDocs, serverTimestamp } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { compressImage } from '../../../lib/image';
 import { useRouter } from 'next/navigation';
 import { useWorkspace } from '../../../context/WorkspaceContext';
 
@@ -56,7 +57,7 @@ export default function NewLocation() {
       if (imageFile) {
         // Bildpfad mit Workspace-ID absichern, damit Bilder nicht durcheinander kommen
         const imageRef = ref(storage, `workspaces/${workspaceId}/location_images/${Date.now()}_${imageFile.name}`);
-        await uploadBytes(imageRef, imageFile);
+        await uploadBytes(imageRef, await compressImage(imageFile));
         finalImageUrl = await getDownloadURL(imageRef);
       }
 

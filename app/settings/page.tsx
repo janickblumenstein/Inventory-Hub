@@ -2,20 +2,12 @@
 
 import { useState, useEffect } from 'react';
 import { db } from '../../lib/firebase';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, setDoc, where, writeBatch } from 'firebase/firestore';
 import Link from 'next/link';
+import { checkAi, getAiCode, setAiCode } from '../../lib/ai';
+import { DEFAULT_CATEGORIES, resolveCategories, type CategoryConfig } from '../../lib/categories';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { isNativePrintAvailable, searchPrinters, getNativeStatus, requestBluetoothPermissions, type BrotherPrinterConfig } from '../../lib/brotherPrint';
-
-export type CategoryConfig = {
-  id: string;
-  icon: string;
-  name: string; 
-  lendable: boolean;
-  autoOpenWarranty: boolean;
-  attributes: string[]; 
-  tags: string[]; 
-};
 
 // 🛒 DAS SHOP-LEXIKON
 const SUPPORTED_SHOPS: Record<string, { name: string, style: string }> = {
@@ -26,17 +18,6 @@ const SUPPORTED_SHOPS: Record<string, { name: string, style: string }> = {
   brack: { name: 'Brack.ch', style: 'text-yellow-600 border-yellow-200 bg-yellow-50' },
   obi: { name: 'Obi', style: 'text-orange-500 border-orange-200 bg-orange-50' }
 };
-
-// Deine detaillierte Bibliothek
-const DEFAULT_CATEGORIES: CategoryConfig[] = [
-  { id: 'saegen-trennen', icon: '🪚', name: 'Sägen & Trennen', lendable: true, autoOpenWarranty: true, attributes: ['Leistung'], tags: ["Kappsäge", "Stichsäge", "Handkreissäge", "Tischkreissäge", "Winkelschleifer (Flex)", "Handsäge", "Japan-Säge", "Multitool", "Sägeblatt", "Trennscheibe"] },
-  { id: 'handwerkzeug', icon: '🔨', name: 'Handwerkzeug', lendable: true, autoOpenWarranty: false, attributes: [], tags: ["Hammer", "Schraubendreher", "Zange", "Stechbeitel", "Hobel", "Feile", "Wasserwaage", "Maßband", "Schraubenschlüssel", "Inbus", "Schraubzwinge"] },
-  { id: 'maschinen', icon: '🔌', name: 'Maschinen (Bohren/Schleifen)', lendable: true, autoOpenWarranty: true, attributes: ['Leistung', 'Energiequelle'], tags: ["Akkuschrauber", "Bohrmaschine", "Bohrhammer", "Oberfräse", "Exzenterschleifer", "Schwingschleifer", "Kompressor", "Staubsauger"] },
-  { id: 'befestigung', icon: '🔩', name: 'Befestigung', lendable: false, autoOpenWarranty: false, attributes: ['Länge (mm)', 'Durchmesser'], tags: ["Holzschraube", "Metallschraube", "Dübel", "Nagel", "Mutter", "Unterlegscheibe", "Gewindestange", "Winkel", "Scharnier"] },
-  { id: 'chemie-verbrauch', icon: '🧪', name: 'Chemie & Verbrauch', lendable: false, autoOpenWarranty: false, attributes: [], tags: ["Schmierspray", "PTFE", "WD-40", "Holzleim", "Montagekleber", "Silikon", "Acryl", "Lack", "Farbe", "Pinsel", "Schleifpapier", "Klebeband", "Öl"] },
-  { id: 'gartengeraete', icon: '🌱', name: 'Gartengeräte', lendable: true, autoOpenWarranty: false, attributes: [], tags: ["Rasenmäher", "Heckenschere", "Kettensäge", "Freischneider", "Schaufel", "Spaten", "Rechen", "Besen", "Gartenschere", "Gartenschlauch", "Gießkanne"] },
-  { id: 'zubehoer-sonstiges', icon: '📦', name: 'Zubehör & Sonstiges', lendable: true, autoOpenWarranty: false, attributes: [], tags: ["Aufbewahrung", "Ersatzteil", "Akku", "Ladegerät", "Schutzausrüstung", "Kabeltrommel", "Beleuchtung"] }
-];
 
 const WORKSHOP_ICONS = ['📦', '🔨', '🔌', '🔩', '🌿', '🪚', '🪜', '🧰', '🧹', '🛢️', '💡', '🔋', '⚙️', '🗜️', '🪛', '🔧', '🪓', '🚿', '📐', '✏️', '🖌️', '🪣', '🔒', '🧪'];
 
@@ -71,6 +52,22 @@ export default function SettingsPage() {
   // Diagnose: erst nach dem Mounten prüfen (window/Capacitor vorhanden).
   useEffect(() => { setPrinterStatus(getNativeStatus()); }, []);
 
+  const [aiCode, setAiCodeState] = useState('');
+  const [aiMessage, setAiMessage] = useState('');
+  useEffect(() => { setAiCodeState(getAiCode()); }, []);
+
+  const handleSaveAiCode = async () => {
+    setAiCode(aiCode);
+    if (!aiCode.trim()) { setAiMessage('Bilderkennung auf diesem Gerät ausgeschaltet.'); return; }
+    setAiMessage('Prüfe…');
+    setAiMessage({
+      'ready': '✓ Bereit.',
+      'wrong-code': 'Dieser Code stimmt nicht.',
+      'not-configured': 'Auf dem Server fehlen noch GEMINI_API_KEY und AI_ACCESS_CODE.',
+      'offline': 'Der Server ist nicht erreichbar.',
+    }[await checkAi()]);
+  };
+
   // Formular-States
   const [editingId, setEditingId] = useState<string | null>(null);
   const [newIcon, setNewIcon] = useState('📦');
@@ -93,16 +90,7 @@ export default function SettingsPage() {
           setPreferredShops(data.preferredShops || ['galaxus', 'hornbach', 'migros', 'coop']);
           setCustomShops(data.customShops || []);
 
-          if (data.categories && data.categories.length > 0) {
-            const normalized = data.categories.map((c: any) => ({
-              ...c,
-              attributes: c.attributes || [],
-              tags: c.tags || []
-            }));
-            setCategories(normalized);
-          } else {
-            setCategories(DEFAULT_CATEGORIES);
-          }
+          setCategories(resolveCategories(data.categories));
         } else {
           setCategories(DEFAULT_CATEGORIES);
           setPreferredShops(['galaxus', 'hornbach', 'migros', 'coop']);
@@ -182,7 +170,17 @@ export default function SettingsPage() {
     );
   };
 
-  const handleSaveCategory = (e: React.FormEvent) => {
+  // Items speichern ihre Kategorie als Namen: beim Umbenennen müssen sie mitziehen.
+  const renameCategoryOnItems = async (from: string, to: string) => {
+    const snap = await getDocs(query(collection(db, 'workspaces', workspaceId!, 'items'), where('category', '==', from)));
+    for (let i = 0; i < snap.docs.length; i += 450) {
+      const batch = writeBatch(db);
+      snap.docs.slice(i, i + 450).forEach(d => batch.update(d.ref, { category: to }));
+      await batch.commit();
+    }
+  };
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
     
@@ -198,6 +196,20 @@ export default function SettingsPage() {
       attributes: attrArray,
       tags: tagsArray
     };
+
+    if (categories.some(c => c.id !== editingId && c.name === catData.name)) {
+      alert(`Die Kategorie „${catData.name}“ gibt es schon.`);
+      return;
+    }
+    const previous = categories.find(c => c.id === editingId);
+    if (previous && previous.name !== catData.name) {
+      try {
+        await renameCategoryOnItems(previous.name, catData.name);
+      } catch {
+        alert('Umbenennen hat nicht geklappt. Versuch es nochmals.');
+        return;
+      }
+    }
 
     let updated;
     if (editingId) {
@@ -234,8 +246,18 @@ export default function SettingsPage() {
     setShowIconPicker(false);
   };
 
-  const deleteCategory = (id: string) => {
-    if(!confirm("Kategorie wirklich löschen?")) return;
+  const deleteCategory = async (id: string) => {
+    const cat = categories.find(c => c.id === id);
+    if (!cat || !workspaceId) return;
+    try {
+      const snap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'items'), where('category', '==', cat.name)));
+      const consequence = snap.size > 0 ? `\n\n${snap.size} ${snap.size === 1 ? 'Item wandert' : 'Items wandern'} zurück in die Inbox.` : '';
+      if (!confirm(`Kategorie „${cat.name}“ wirklich löschen?${consequence}`)) return;
+      if (snap.size > 0) await renameCategoryOnItems(cat.name, '');
+    } catch {
+      alert('Löschen hat nicht geklappt.');
+      return;
+    }
     const updated = categories.filter(c => c.id !== id);
     setCategories(updated);
     saveSettings(updated);
@@ -272,7 +294,7 @@ export default function SettingsPage() {
           <h2 className="text-sm font-bold text-slate-400 uppercase tracking-wider mb-4">Besitzer & Etiketten</h2>
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="flex-1">
-              <label className="block text-xs font-semibold text-slate-500 mb-1">Ausgewiesener Eigentümer (Wird auf QR-Kleber gedruckt)</label>
+              <label className="block text-xs font-semibold text-slate-500 mb-1">Eigentümer (steht auf Verleih-Etiketten)</label>
               <input type="text" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="z.B. ShedSync HQ oder Janick" className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl outline-none font-medium text-slate-800 focus:border-orange-500 transition" />
             </div>
           </div>
@@ -376,8 +398,19 @@ export default function SettingsPage() {
             disabled={isSearchingPrinter}
             className="mt-4 w-full sm:w-auto bg-slate-800 text-white font-bold px-4 py-3 rounded-xl hover:bg-slate-700 transition disabled:opacity-50"
           >
-            {isSearchingPrinter ? '🔎 Suche…' : '🔎 Drucker suchen (Android-App)'}
+            {isSearchingPrinter ? '🔎 Suche…' : '🔎 Drucker suchen'}
           </button>
+        </div>
+
+        {/* ✨ BILDERKENNUNG */}
+        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 mb-8">
+          <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-1">✨ Bilderkennung (Gemini)</h2>
+          <p className="text-xs text-slate-500 mb-4">Füllt neue Items aus einem Foto aus und erkennt den Inhalt eines Lagerorts. Das Foto geht dafür an Google. Der Code gilt nur auf diesem Gerät.</p>
+          <div className="flex gap-2">
+            <input type="password" aria-label="Zugangscode" autoComplete="off" value={aiCode} onChange={(e) => setAiCodeState(e.target.value)} placeholder="Zugangscode" className="flex-1 min-w-0 p-3 bg-slate-50 border border-slate-200 rounded-xl outline-none text-sm text-slate-800 focus:border-orange-500" />
+            <button type="button" onClick={handleSaveAiCode} className="shrink-0 bg-slate-800 text-white font-bold px-4 rounded-xl">Prüfen</button>
+          </div>
+          {aiMessage && <p role="status" className="text-sm font-medium text-slate-700 mt-2">{aiMessage}</p>}
         </div>
 
         {/* 🛒 ONLINE-SHOPS */}
@@ -610,12 +643,12 @@ export default function SettingsPage() {
           <button 
             onClick={() => saveSettings()} 
             disabled={isSaving} 
-            className="w-full sm:w-auto bg-orange-600 text-white font-bold px-8 py-4 rounded-xl hover:bg-orange-700 transition shadow-lg text-lg flex items-center justify-center gap-2 active:scale-95"
+            className="w-full sm:w-auto bg-orange-600 text-white font-bold px-8 py-3 rounded-xl hover:bg-orange-700 transition shadow-lg text-lg flex items-center justify-center gap-2 active:scale-95"
           >
             {isSaving ? (
               <span className="animate-pulse">⏳ Speichert...</span>
             ) : (
-              <>💾 Alle Einstellungen speichern</>
+              <>💾 Einstellungen speichern</>
             )}
           </button>
         </div>

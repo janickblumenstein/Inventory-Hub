@@ -2,7 +2,7 @@
 
 import { useEffect, useState, use } from 'react';
 import { db, storage } from '../../../lib/firebase';
-import { doc, getDoc, collection, query, where, getDocs, writeBatch, updateDoc, addDoc } from 'firebase/firestore';
+import { doc, getDoc, collection, query, where, getDocs, writeBatch, updateDoc, addDoc, getCountFromServer } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -10,7 +10,11 @@ import QRCode from 'react-qr-code';
 import { useWorkspace } from '../../../context/WorkspaceContext';
 import { tryPrintLocationsNative } from '../../../lib/brotherPrint';
 import { buildLocationLabelUrl } from '../../../lib/labelImage';
-import { getStockMode, getStockLevel, nextStockLevel, STOCK_LEVELS } from '../../../lib/stock';
+import { getStockMode, getStockLevel, nextStockLevel, updateForLevel, updateForQuantity, STOCK_LEVELS } from '../../../lib/stock';
+import { resolveCategories, type CategoryConfig } from '../../../lib/categories';
+import { compressImage } from '../../../lib/image';
+import { useBackToClose } from '../../../components/useBackToClose';
+import PhotoTagging, { type NewLocationItem } from '../../../components/PhotoTagging';
 
 export default function LocationHub({ params }: { params: Promise<{ id: string }> }) {
   const router = useRouter();
@@ -21,6 +25,7 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
   const [location, setLocation] = useState<any>(null);
   const [parentLocation, setParentLocation] = useState<any>(null);
   const [itemsInLocation, setItemsInLocation] = useState<any[]>([]);
+  const [childLocations, setChildLocations] = useState<{ id: string; name: string; count: number }[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   // Set-Generator States
@@ -28,7 +33,7 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
   const [selectedChips, setSelectedChips] = useState<Set<string>>(new Set());
   const [isGenerating, setIsGenerating] = useState(false);
   
-  const [categories, setCategories] = useState<any[]>([]);
+  const [categories, setCategories] = useState<CategoryConfig[]>([]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
   const [ownerName, setOwnerName] = useState('');
   const [brotherPrinter, setBrotherPrinter] = useState<any>(null);
@@ -36,15 +41,11 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
 
   // 📍 MARKER-STUDIO STATES
   const [showMarkerStudio, setShowMarkerStudio] = useState(false);
+  useBackToClose(showMarkerStudio, () => setShowMarkerStudio(false));
   const [activeMarkerItemId, setActiveMarkerItemId] = useState<string | null>(null);
 
   // 📸 FOTO-TAGGING STATES (Tippen zum Erfassen)
   const [showPhotoTagging, setShowPhotoTagging] = useState(false);
-  const [pendingTag, setPendingTag] = useState<{ x: number; y: number } | null>(null);
-  const [newItemName, setNewItemName] = useState('');
-  const [newItemQty, setNewItemQty] = useState(1);
-  const [newItemCategoryId, setNewItemCategoryId] = useState('');
-  const [isCreatingItem, setIsCreatingItem] = useState(false);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
 
   const fetchLocationAndItems = async () => {
@@ -73,15 +74,22 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
         const settingsData = settingsSnap.data();
         setOwnerName(settingsData.ownerName || '');
         setBrotherPrinter(settingsData.brotherPrinter || null);
-        if (settingsData.categories) {
-          setCategories(settingsData.categories);
-          if (settingsData.categories.length > 0) setSelectedCategoryId(settingsData.categories[0].id);
-        }
       }
+      const cats = resolveCategories(settingsSnap.data()?.categories);
+      setCategories(cats);
+      setSelectedCategoryId(prev => prev || cats[0].id);
 
       const itemsQ = query(collection(db, 'workspaces', workspaceId, 'items'), where('locationId', '==', id));
       const itemsSnap = await getDocs(itemsQ);
       setItemsInLocation(itemsSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+
+      const childSnap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'locations'), where('parentId', '==', id)));
+      const children = await Promise.all(childSnap.docs.map(async d => ({
+        id: d.id,
+        name: d.data().name || 'Ohne Namen',
+        count: (await getCountFromServer(query(collection(db, 'workspaces', workspaceId, 'items'), where('locationId', '==', d.id)))).data().count,
+      })));
+      setChildLocations(children.sort((a, b) => a.name.localeCompare(b.name)));
     } catch (error) { 
       console.error(error); 
     } finally { 
@@ -188,12 +196,10 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
     if (!workspaceId) return;
     const item = itemsInLocation.find(i => i.id === itemId);
     if (!item) return;
-    const newQty = Math.max(0, (Number(item.quantity) || 0) + delta);
-
-    const update: any = { quantity: newQty };
-    if (item.minQuantity != null && newQty <= Number(item.minQuantity) && !item.onShoppingList) {
-      update.onShoppingList = true;
-    }
+    const before = Number(item.quantity) || 0;
+    const newQty = Math.max(0, before + delta);
+    if (newQty === before) return;
+    const update = updateForQuantity(item, newQty);
     setItemsInLocation(prev => prev.map(i => i.id === itemId ? { ...i, ...update } : i));
     try {
       await updateDoc(doc(db, 'workspaces', workspaceId, 'items', itemId), update);
@@ -214,9 +220,7 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
     if (!workspaceId) return;
     const item = itemsInLocation.find(i => i.id === itemId);
     if (!item) return;
-    const level = nextStockLevel(getStockLevel(item));
-    const update: any = { stockLevel: level };
-    if ((level === 'low' || level === 'empty') && !item.onShoppingList) update.onShoppingList = true;
+    const update = updateForLevel(item, nextStockLevel(getStockLevel(item)));
     setItemsInLocation(prev => prev.map(i => i.id === itemId ? { ...i, ...update } : i));
     try {
       await updateDoc(doc(db, 'workspaces', workspaceId, 'items', itemId), update);
@@ -225,59 +229,31 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
     }
   };
 
-  // 📸 FOTO-TAGGING LOGIK (Tippen zum Erfassen neuer Items)
-  const allTags: string[] = Array.from(new Set(categories.flatMap((c: any) => c.tags || [])));
-
-  const openPhotoTagging = () => {
-    setShowPhotoTagging(true);
-    setPendingTag(null);
-    setNewItemName('');
-  };
-
-  const handlePhotoTaggingTap = (e: React.MouseEvent<HTMLImageElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * 100;
-    const y = ((e.clientY - rect.top) / rect.height) * 100;
-    setPendingTag({ x, y });
-    setNewItemName('');
-  };
-
-  const createTaggedItem = async () => {
-    if (!pendingTag || !workspaceId) return;
-    setIsCreatingItem(true);
+  const createItemsHere = async (newItems: NewLocationItem[]): Promise<boolean> => {
+    if (!workspaceId) return false;
     try {
-      const name = newItemName.trim() || 'Unbenannt';
-      // Kategorie direkt gewählt -> sauber einsortiert; sonst Eingangskorb.
-      const cat = categories.find((c: any) => c.id === newItemCategoryId);
-      // Entspricht der Name einem bekannten Tag, wird er gleich als Tag gesetzt.
-      const tags = allTags.includes(name) ? [name] : [];
-      const newItem = {
-        name,
-        quantity: newItemQty,
-        locationId: id,
-        category: cat?.name || '',
-        tags,
-        tagX: pendingTag.x,
-        tagY: pendingTag.y,
-        createdAt: new Date().toISOString()
-      };
-      const docRef = await addDoc(collection(db, 'workspaces', workspaceId, 'items'), newItem);
-      setItemsInLocation(prev => [...prev, { id: docRef.id, ...newItem }]);
-      setPendingTag(null);
-      setNewItemName('');
-      setNewItemQty(1); // Kategorie bewusst behalten (Serien-Erfassung)
-    } catch (e) {
-      alert('Fehler beim Erfassen des Items.');
-    } finally {
-      setIsCreatingItem(false);
+      const batch = writeBatch(db);
+      const created = newItems.map(item => {
+        const itemRef = doc(collection(db, 'workspaces', workspaceId, 'items'));
+        const data = { ...item, locationId: id, createdAt: new Date().toISOString() };
+        batch.set(itemRef, data);
+        return { id: itemRef.id, ...data };
+      });
+      await batch.commit();
+      setItemsInLocation(prev => [...prev, ...created]);
+      return true;
+    } catch {
+      alert('Fehler beim Speichern.');
+      return false;
     }
   };
 
   const handleCaptureLocationPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !workspaceId) return;
+    const original = e.target.files?.[0];
+    if (!original || !workspaceId) return;
     setIsUploadingPhoto(true);
     try {
+      const file = await compressImage(original);
       const fileRef = ref(storage, `workspaces/${workspaceId}/locations/${Date.now()}_${file.name}`);
       await uploadBytes(fileRef, file);
       const url = await getDownloadURL(fileRef);
@@ -300,14 +276,14 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
           
           <div className="flex justify-between items-center mb-6">
             <Link href="/locations" className="text-orange-600 hover:underline text-sm font-medium flex items-center gap-1">
-              &larr; Zurück zur Übersicht
+              &larr; Lagerorte
             </Link>
             <div className="flex gap-2">
               <button onClick={handlePrintLocationLabel} className="bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 px-3 py-1.5 rounded-lg text-sm font-bold shadow-sm transition" title="QR-Etikett für diesen Ort drucken">
                 🖨️ Etikett
               </button>
               <Link href={`/locations/${id}/edit`} className="bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 px-3 py-1.5 rounded-lg text-sm font-bold shadow-sm transition">
-                ✏️ Ort bearbeiten
+                ✏️ Bearbeiten
               </Link>
             </div>
           </div>
@@ -327,17 +303,12 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
                 
                 {location.imageUrl ? (
                   <div className="relative rounded-xl overflow-hidden border-2 border-slate-200 shadow-inner group">
-                    <img src={location.imageUrl} alt={location.name} className="w-full h-auto" />
-                    
-                    <button 
-                      onClick={openMarkerStudio}
-                      disabled={itemsInLocation.length === 0}
-                      className="absolute inset-0 bg-slate-900/40 hover:bg-slate-900/60 transition flex items-center justify-center opacity-0 group-hover:opacity-100 disabled:opacity-0"
-                    >
-                      <span className="bg-orange-600 text-white font-bold px-4 py-3 rounded-xl text-sm shadow-lg transform hover:scale-105 transition flex items-center gap-2">
-                        📍 Marker-Studio öffnen
-                      </span>
-                    </button>
+                    <img
+                      src={location.imageUrl}
+                      alt={location.name}
+                      onClick={itemsInLocation.length > 0 ? openMarkerStudio : undefined}
+                      className="w-full h-auto block"
+                    />
 
                     {itemsInLocation.map(item => {
                       if (item.tagX === null || item.tagX === undefined) return null;
@@ -355,23 +326,96 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
                     <span className="text-slate-400 text-sm font-medium">Kein Foto vorhanden</span>
                   </div>
                 )}
-                {location.imageUrl && itemsInLocation.length === 0 && (
-                  <p className="text-[10px] text-slate-400 mt-2 text-center">Füge Items hinzu, um Marker zu setzen.</p>
-                )}
 
                 <button
-                  onClick={openPhotoTagging}
+                  onClick={() => setShowPhotoTagging(true)}
                   className="mt-4 w-full bg-orange-600 text-white font-bold py-3 rounded-xl shadow-md hover:bg-orange-700 transition flex items-center justify-center gap-2"
                 >
                   📸 Foto-Tagging
                 </button>
-                <p className="text-[10px] text-slate-400 mt-1.5 text-center">Foto aufnehmen & durch Tippen neue Items erfassen.</p>
+                <p className="text-xs text-slate-500 mt-1.5 text-center">Items direkt im Foto antippen oder erkennen lassen</p>
+                {location.imageUrl && itemsInLocation.length > 0 && (
+                  <button onClick={openMarkerStudio} className="mt-3 w-full bg-white border border-slate-300 text-slate-700 text-sm font-bold py-2.5 rounded-xl hover:bg-slate-50 transition">
+                    📍 Positionen setzen
+                  </button>
+                )}
               </div>
             </div>
 
             {/* RECHTE SPALTE: Inventar & Generator */}
             <div className="md:col-span-2 space-y-6">
               
+              {/* LISTE DER ITEMS AN DIESEM ORT */}
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                <div className="bg-slate-50 p-4 border-b border-slate-200 flex justify-between items-center">
+                  <h3 className="font-bold text-slate-800">📦 Inventar hier ({itemsInLocation.length})</h3>
+                  <Link href={`/new?loc=${id}`} className="bg-orange-600 text-white text-sm font-bold px-3 py-1.5 rounded-lg shrink-0">+ Item</Link>
+                </div>
+                
+                {itemsInLocation.length === 0 ? (
+                  <div className="p-8 text-center text-slate-400 italic text-sm">Dieser Ort ist noch leer.</div>
+                ) : (
+                  <ul className="divide-y divide-slate-100">
+                    {itemsInLocation.map(item => (
+                      <li key={item.id}>
+                        <Link href={`/item/${item.id}`} className="flex items-center justify-between gap-3 p-4 hover:bg-orange-50 transition group">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className={`w-2 h-2 shrink-0 rounded-full ${item.tagX != null ? 'bg-green-500' : 'bg-slate-300'}`} title={item.tagX != null ? "Marker gesetzt" : "Kein Marker"} />
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-800 break-words group-hover:text-orange-700 transition">{item.name}</p>
+                              {item.category && <p className="text-[10px] text-slate-500 uppercase tracking-wider mt-0.5">{item.category}</p>}
+                            </div>
+                          </div>
+                          {getStockMode(item) === 'level' ? (
+                            <button
+                              onClick={(e) => cycleStockLevel(item.id, e)}
+                              className={`font-bold px-2.5 py-1 rounded-md border text-xs transition hover:scale-105 ${STOCK_LEVELS[getStockLevel(item)].badge}`}
+                              title="Antippen zum Weiterschalten"
+                            >
+                              {STOCK_LEVELS[getStockLevel(item)].emoji} {STOCK_LEVELS[getStockLevel(item)].label}
+                            </button>
+                          ) : getStockMode(item) === 'none' ? (
+                            <span className="text-lg opacity-40" title="Ohne Bestandsführung">🧰</span>
+                          ) : (
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={(e) => changeItemQuantity(item.id, -1, e)}
+                                className="w-7 h-7 flex items-center justify-center bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md text-slate-600 font-bold transition"
+                                title="Menge verringern"
+                              >−</button>
+                              <span className="bg-slate-100 text-slate-600 text-xs font-bold px-2.5 py-1 rounded-lg border border-slate-200 min-w-[38px] text-center">
+                                {item.quantity}x
+                              </span>
+                              <button
+                                onClick={(e) => changeItemQuantity(item.id, 1, e)}
+                                className="w-7 h-7 flex items-center justify-center bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md text-slate-600 font-bold transition"
+                                title="Menge erhöhen"
+                              >+</button>
+                            </div>
+                          )}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {childLocations.length > 0 && (
+                <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                  <h3 className="bg-slate-50 p-4 border-b border-slate-200 font-bold text-slate-800">🗄️ Orte hier drin ({childLocations.length})</h3>
+                  <ul className="divide-y divide-slate-100">
+                    {childLocations.map(child => (
+                      <li key={child.id}>
+                        <Link href={`/locations/${child.id}`} className="flex items-center justify-between gap-3 p-4 hover:bg-orange-50 transition">
+                          <span className="font-bold text-slate-800 min-w-0 break-words">{child.name}</span>
+                          <span className="text-sm text-slate-500 shrink-0">{child.count} {child.count === 1 ? 'Item' : 'Items'} →</span>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               {/* DER SET-GENERATOR */}
               <div className="bg-orange-50 p-5 rounded-2xl shadow-sm border border-orange-200">
                 <div className="flex justify-between items-start mb-2">
@@ -431,60 +475,6 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
                 )}
               </div>
 
-              {/* LISTE DER ITEMS AN DIESEM ORT */}
-              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-                <div className="bg-slate-50 p-4 border-b border-slate-200 flex justify-between items-center">
-                  <h3 className="font-bold text-slate-800">📦 Inventar an diesem Ort ({itemsInLocation.length})</h3>
-                </div>
-                
-                {itemsInLocation.length === 0 ? (
-                  <div className="p-8 text-center text-slate-400 italic text-sm">Dieser Ort ist noch leer.</div>
-                ) : (
-                  <ul className="divide-y divide-slate-100">
-                    {itemsInLocation.map(item => (
-                      <li key={item.id}>
-                        <Link href={`/item/${item.id}`} className="flex items-center justify-between p-4 hover:bg-orange-50 transition group">
-                          <div className="flex items-center gap-3">
-                            <div className={`w-2 h-2 rounded-full ${item.tagX !== null ? 'bg-green-500' : 'bg-slate-300'}`} title={item.tagX !== null ? "Marker gesetzt" : "Kein Marker"} />
-                            <div>
-                              <p className="font-bold text-slate-800 group-hover:text-orange-700 transition">{item.name}</p>
-                              {item.category && <p className="text-[10px] text-slate-500 uppercase tracking-wider mt-0.5">{item.category}</p>}
-                            </div>
-                          </div>
-                          {getStockMode(item) === 'level' ? (
-                            <button
-                              onClick={(e) => cycleStockLevel(item.id, e)}
-                              className={`font-bold px-2.5 py-1 rounded-md border text-xs transition hover:scale-105 ${STOCK_LEVELS[getStockLevel(item)].badge}`}
-                              title="Antippen zum Weiterschalten"
-                            >
-                              {STOCK_LEVELS[getStockLevel(item)].emoji} {STOCK_LEVELS[getStockLevel(item)].label}
-                            </button>
-                          ) : getStockMode(item) === 'none' ? (
-                            <span className="text-lg opacity-40" title="Ohne Bestandsführung">🧰</span>
-                          ) : (
-                            <div className="flex items-center gap-1">
-                              <button
-                                onClick={(e) => changeItemQuantity(item.id, -1, e)}
-                                className="w-7 h-7 flex items-center justify-center bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md text-slate-600 font-bold transition"
-                                title="Menge verringern"
-                              >−</button>
-                              <span className="bg-slate-100 text-slate-600 text-xs font-bold px-2.5 py-1 rounded-lg border border-slate-200 min-w-[38px] text-center">
-                                {item.quantity}x
-                              </span>
-                              <button
-                                onClick={(e) => changeItemQuantity(item.id, 1, e)}
-                                className="w-7 h-7 flex items-center justify-center bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md text-slate-600 font-bold transition"
-                                title="Menge erhöhen"
-                              >+</button>
-                            </div>
-                          )}
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
             </div>
           </div>
         </div>
@@ -517,7 +507,7 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
                 <img
                   src={location.imageUrl}
                   alt="Lagerort"
-                  className="block max-w-full cursor-crosshair max-h-[52dvh] md:max-h-[78dvh]"
+                  className="block max-w-full cursor-crosshair max-h-[calc(65dvh-90px)] md:max-h-[78dvh]"
                   onClick={handlePlaceMarker}
                   draggable={false}
                 />
@@ -548,7 +538,7 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
           </div>
 
           {/* Sidebar: Item List (Feste Höhe auf Mobile, volle Höhe auf Desktop) */}
-          <div className="w-full h-[35vh] md:h-full md:w-80 bg-white flex flex-col flex-shrink-0 shadow-[0_-10px_30px_rgba(0,0,0,0.5)] md:shadow-[-10px_0_30px_rgba(0,0,0,0.5)] z-20">
+          <div className="w-full h-[35dvh] md:h-full md:w-80 bg-white flex flex-col flex-shrink-0 shadow-[0_-10px_30px_rgba(0,0,0,0.5)] md:shadow-[-10px_0_30px_rgba(0,0,0,0.5)] z-20">
             <div className="p-3 bg-slate-50 border-b border-slate-200 flex-shrink-0">
               <h3 className="font-bold text-slate-800 text-sm">Zu platzieren</h3>
               <p className="text-[10px] text-slate-500 mt-0.5">Wähle ein Item und tippe auf das Bild.</p>
@@ -605,165 +595,16 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
         </div>
       )}
 
-      {/* 📸 FOTO-TAGGING: Foto aufnehmen & durch Tippen Items erfassen */}
       {showPhotoTagging && (
-        <div className="fixed inset-0 z-50 bg-slate-900 flex flex-col h-[100dvh] overflow-hidden animate-fade-in">
-
-          {/* Header */}
-          <div className="p-3 md:p-4 flex justify-between items-center bg-slate-900 shadow-md z-10 flex-shrink-0">
-            <div>
-              <h2 className="text-white font-bold text-base md:text-lg flex items-center gap-2">📸 Foto-Tagging</h2>
-              <p className="text-slate-400 text-xs">{location.name} · {itemsInLocation.length} Items</p>
-            </div>
-            <button
-              onClick={() => { setShowPhotoTagging(false); setPendingTag(null); fetchLocationAndItems(); }}
-              className="bg-orange-600 hover:bg-orange-500 text-white px-4 py-2 rounded-lg text-sm font-bold transition"
-            >
-              Fertig
-            </button>
-          </div>
-
-          {!location.imageUrl ? (
-            /* Noch kein Foto -> zuerst aufnehmen */
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-              <p className="text-slate-300 mb-6 font-medium max-w-xs">Mach zuerst ein Foto von diesem Ort – danach tippst Du die Items direkt aufs Bild.</p>
-              <label className="bg-orange-600 hover:bg-orange-500 text-white font-bold px-6 py-4 rounded-xl cursor-pointer shadow-lg transition">
-                {isUploadingPhoto ? 'Lädt…' : '📷 Foto aufnehmen'}
-                <input type="file" accept="image/*" capture="environment" onChange={handleCaptureLocationPhoto} className="hidden" disabled={isUploadingPhoto} />
-              </label>
-            </div>
-          ) : (
-            <>
-              {/* Bild-Bereich (Tippen platziert einen neuen Marker).
-                  Höhe hart über dvh begrenzt: max-h-full griff hier nicht
-                  (Wrapper ohne definierte Höhe) -> Bild wurde zu groß und
-                  verdeckte das Eingabefeld. dvh schrumpft zudem mit, wenn
-                  die Tastatur aufgeht. Der Rahmen sitzt am Wrapper, nicht am
-                  Bild, damit die Tipp-Position nicht um die Rahmenbreite
-                  versetzt ist. */}
-              <div className="flex-1 p-2 md:p-6 flex items-center justify-center min-h-0 relative overflow-hidden">
-                <div className="relative inline-block border-2 border-slate-800 rounded-lg overflow-hidden shadow-2xl" style={{ maxWidth: '100%' }}>
-                  <img
-                    src={location.imageUrl}
-                    alt="Ort"
-                    onClick={handlePhotoTaggingTap}
-                    draggable={false}
-                    className="block max-w-full cursor-crosshair"
-                    style={{ maxHeight: pendingTag ? '38dvh' : '62dvh' }}
-                  />
-
-                  {itemsInLocation.map(item => {
-                    if (item.tagX === null || item.tagX === undefined) return null;
-                    return (
-                      <div
-                        key={`pt-${item.id}`}
-                        className="absolute w-4 h-4 bg-green-500 rounded-full border-2 border-white shadow transform -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-                        style={{ left: `${item.tagX}%`, top: `${item.tagY}%` }}
-                      />
-                    );
-                  })}
-
-                  {pendingTag && (
-                    <div
-                      className="absolute w-6 h-6 bg-orange-500 rounded-full border-2 border-white shadow-lg transform -translate-x-1/2 -translate-y-1/2 pointer-events-none animate-pulse ring-4 ring-orange-500/30"
-                      style={{ left: `${pendingTag.x}%`, top: `${pendingTag.y}%` }}
-                    />
-                  )}
-                </div>
-              </div>
-
-              {/* Bottom Sheet: Schnell-Eingabe (scrollt notfalls selbst,
-                  statt vom Bild verdeckt zu werden) */}
-              <div className="bg-white flex-shrink-0 p-4 pb-8 shadow-[0_-10px_30px_rgba(0,0,0,0.5)] max-h-[55dvh] overflow-y-auto">
-                {pendingTag ? (
-                  <div className="space-y-3 animate-fade-in">
-                    <label className="text-[10px] font-bold text-slate-500 uppercase">Neues Item an dieser Stelle</label>
-                    <input
-                      type="text"
-                      value={newItemName}
-                      onChange={(e) => setNewItemName(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); createTaggedItem(); } }}
-                      placeholder="Bezeichnung (z.B. Akkuschrauber)"
-                      autoFocus
-                      autoComplete="off"
-                      className="w-full p-3 border border-slate-300 rounded-xl bg-white text-slate-900 outline-none font-bold text-lg focus:border-orange-500"
-                    />
-
-                    {/* Tag-Vorschläge als Chips (eigene Lösung statt nativer
-                        datalist – die klappte beim Autofokus kurz auf und
-                        wieder zu) */}
-                    {newItemName.trim().length >= 1 && (
-                      (() => {
-                        const q = newItemName.trim().toLowerCase();
-                        const suggestions = allTags
-                          .filter(t => t.toLowerCase().includes(q) && t.toLowerCase() !== q)
-                          .slice(0, 8);
-                        if (suggestions.length === 0) return null;
-                        return (
-                          <div className="flex flex-wrap gap-1.5">
-                            {suggestions.map(t => (
-                              <button
-                                key={t}
-                                type="button"
-                                onClick={() => setNewItemName(t)}
-                                className="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200 hover:bg-orange-50 hover:border-orange-300 transition"
-                              >
-                                {t}
-                              </button>
-                            ))}
-                          </div>
-                        );
-                      })()
-                    )}
-
-                    {/* Kategorie (optional) + Menge direkt beim Erfassen */}
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1 flex gap-1.5 overflow-x-auto pb-1">
-                        {categories.map((cat: any) => (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => setNewItemCategoryId(newItemCategoryId === cat.id ? '' : cat.id)}
-                            className={`shrink-0 px-2 py-1.5 rounded-lg border text-xs font-bold transition flex items-center gap-1 ${
-                              newItemCategoryId === cat.id
-                                ? 'bg-orange-50 border-orange-500 text-orange-900'
-                                : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
-                            }`}
-                          >
-                            <span>{cat.icon}</span>
-                            <span className="max-w-[80px] truncate">{cat.name}</span>
-                          </button>
-                        ))}
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button type="button" onClick={() => setNewItemQty(Math.max(1, newItemQty - 1))} className="w-8 h-8 flex items-center justify-center bg-slate-100 border border-slate-200 rounded-md text-slate-600 font-bold">−</button>
-                        <span className="w-8 text-center font-bold text-slate-800 text-sm">{newItemQty}</span>
-                        <button type="button" onClick={() => setNewItemQty(newItemQty + 1)} className="w-8 h-8 flex items-center justify-center bg-slate-100 border border-slate-200 rounded-md text-slate-600 font-bold">+</button>
-                      </div>
-                    </div>
-
-                    <div className="flex gap-2">
-                      <button onClick={createTaggedItem} disabled={isCreatingItem} className="flex-1 bg-slate-900 text-white font-bold py-3 rounded-xl hover:bg-slate-800 transition disabled:opacity-50">
-                        {isCreatingItem ? 'Speichert…' : '✓ Erfassen'}
-                      </button>
-                      <button onClick={() => { setPendingTag(null); setNewItemName(''); }} className="px-5 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200 transition">
-                        Abbrechen
-                      </button>
-                    </div>
-                    <p className="text-[10px] text-slate-400 text-center">
-                      {newItemCategoryId ? 'Wird direkt einsortiert.' : 'Ohne Kategorie: landet im Eingangskorb.'}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="text-center">
-                    <p className="text-sm font-bold text-slate-700">Tippe auf das Foto, um ein Item zu erfassen.</p>
-                    <p className="text-[11px] text-slate-400 mt-1">Grüne Punkte = bereits erfasst. Neues Foto? Über „Ort bearbeiten".</p>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-        </div>
+        <PhotoTagging
+          location={location}
+          items={itemsInLocation}
+          categories={categories}
+          isUploading={isUploadingPhoto}
+          onCapture={handleCaptureLocationPhoto}
+          onCreate={createItemsHere}
+          onClose={() => setShowPhotoTagging(false)}
+        />
       )}
     </>
   );

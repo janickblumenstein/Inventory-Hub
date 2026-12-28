@@ -7,7 +7,8 @@ import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { requestCameraPermission } from '../../lib/brotherPrint';
+import { compressImage } from '../../lib/image';
+import CodeScanner from '../../components/CodeScanner';
 
 // 🛒 DAS MASTER-LEXIKON: Alle unterstützten Shops
 const SUPPORTED_SHOPS: Record<string, { name: string, urlPattern: string, style: string }> = {
@@ -49,6 +50,8 @@ export default function SuperScanner() {
   
   // EINKAUFSLISTE
   const [onShoppingList, setOnShoppingList] = useState(false);
+  const [manualCode, setManualCode] = useState('');
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -95,7 +98,9 @@ export default function SuperScanner() {
 
   const showToast = (text: string, type: 'success' | 'info' | 'error', duration = 3000) => {
     setToastMessage({ text, type });
-    setTimeout(() => setToastMessage(null), duration);
+    // Ein alter Timer dürfte sonst die neue Meldung vorzeitig ausblenden.
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToastMessage(null), duration);
   };
 
   const resetScanner = () => {
@@ -105,107 +110,59 @@ export default function SuperScanner() {
     setPastedUrl('');
     setOnShoppingList(false);
     setIsProcessing(false);
+    setManualCode('');
     setShowScanner(true);
   };
 
-  // 🔥 KAMERA INITIALISIERUNG (Vercel-sicher)
-  useEffect(() => {
-    if (!workspaceId || !showScanner) return; 
+  const handleScan = async (decodedText: string) => {
+    if (isProcessingRef.current || !workspaceId) return;
+    isProcessingRef.current = true;
+    setIsProcessing(true);
 
-    let scannerInstance: any = null;
+    // Eigene Etiketten: Link auf ein Item oder einen Lagerort
+    const ownLink = decodedText.match(/\/(item|locations)\/([^/?#]+)/);
+    if (ownLink) {
+      router.push(`/${ownLink[1]}/${ownLink[2]}`);
+      return;
+    }
 
-    const initializeScanner = async () => {
-      await requestCameraPermission(); // in der App: Kamera-Recht anfordern
-      const { Html5QrcodeScanner } = await import('html5-qrcode');
-
-      scannerInstance = new Html5QrcodeScanner("reader", { fps: 10, qrbox: { width: 250, height: 250 }, rememberLastUsedCamera: true }, false);
-
-      scannerInstance.render(
-        async (decodedText: string) => {
-          if (isProcessingRef.current) return; 
-          
-          setIsProcessing(true);
-          showToast("Prüfe Datenbank...", "info", 10000);
-
-          try {
-            // 0. ITEM-QR GESCANNT? (Link auf /item/<id> aus unserem Etikett)
-            const itemLinkMatch = decodedText.match(/\/item\/([^/?#]+)/);
-            if (itemLinkMatch) {
-              scannerInstance.clear();
-              router.push(`/item/${itemLinkMatch[1]}`);
-              return;
-            }
-
-            // 0b. LAGERORT-QR GESCANNT? (Link auf /locations/<id> aus unserem Etikett)
-            const locLinkMatch = decodedText.match(/\/locations\/([^/?#]+)/);
-            if (locLinkMatch) {
-              scannerInstance.clear();
-              router.push(`/locations/${locLinkMatch[1]}`);
-              return;
-            }
-
-            // 1. LAGERORT-CODE GESCANNT? (ältere Etiketten mit reinem Code)
-            const locQuery = query(collection(db, 'workspaces', workspaceId, 'locations'), where('code', '==', decodedText));
-            const locSnap = await getDocs(locQuery);
-            if (!locSnap.empty) {
-              scannerInstance.clear();
-              router.push(`/locations/${locSnap.docs[0].id}`);
-              return;
-            }
-
-            // 2. ITEM BEREITS IN DEINER WERKSTATT?
-            // -> Detailseite (dort Menge per +/- anpassen), nicht das Formular.
-            const itemQ = query(collection(db, 'workspaces', workspaceId, 'items'), where('ean', '==', decodedText));
-            const querySnapshot = await getDocs(itemQ);
-            if (!querySnapshot.empty) {
-              scannerInstance.clear();
-              router.push(`/item/${querySnapshot.docs[0].id}`);
-              return;
-            }
-
-            // 3. IM NETZ SUCHEN
-            showToast("Suche in globalen Datenbanken...", "info", 10000);
-            const res = await fetch('/api/search-ean', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ ean: decodedText.trim() })
-            });
-            const data = await res.json();
-
-            if (res.ok && data.title) {
-              setUnknownEan(decodedText);
-              setFoundItem(data);
-              setFallbackMode('success');
-              setShowScanner(false);
-              setToastMessage(null);
-              setIsProcessing(false);
-            } else {
-              setUnknownEan(decodedText);
-              setFallbackMode('menu');
-              setShowScanner(false);
-              setToastMessage(null);
-              setIsProcessing(false); 
-            }
-          } catch (error) {
-            setUnknownEan(decodedText);
-            setFallbackMode('menu');
-            setShowScanner(false);
-            setToastMessage(null);
-            setIsProcessing(false);
-          }
-        },
-        (error: any) => {} 
-      );
-    };
-
-    initializeScanner();
-
-    return () => { 
-      if (scannerInstance) {
-        scannerInstance.clear().catch((e: any) => console.error(e)); 
+    showToast("Prüfe Datenbank...", "info", 10000);
+    const code = decodedText.trim();
+    let found = null;
+    try {
+      // Ältere Lagerort-Etiketten tragen nur den Code
+      const locSnap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'locations'), where('code', '==', code)));
+      if (!locSnap.empty) {
+        router.push(`/locations/${locSnap.docs[0].id}`);
+        return;
       }
-    };
-  }, [workspaceId, router, showScanner]);
+      const itemSnap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'items'), where('ean', '==', code)));
+      if (!itemSnap.empty) {
+        router.push(`/item/${itemSnap.docs[0].id}`);
+        return;
+      }
+      showToast("Suche in Produktdatenbanken...", "info", 10000);
+      const res = await fetch('/api/search-ean', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ean: code })
+      });
+      const data = await res.json();
+      if (res.ok && data.title) found = data;
+    } catch { /* wie "nicht gefunden" behandeln */ }
+
+    setUnknownEan(code);
+    setFoundItem(found);
+    setFallbackMode(found ? 'success' : 'menu');
+    setShowScanner(false);
+    setToastMessage(null);
+    setIsProcessing(false);
+  };
+
+  const handleManualCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (manualCode.trim()) handleScan(manualCode);
+  };
 
   const handleUrlSubmit = async () => {
     if (!pastedUrl || !workspaceId) return;
@@ -265,20 +222,32 @@ export default function SuperScanner() {
     }
   };
 
+  // Die Kamera-App braucht die Kamera für sich, darum den Scanner erst nach dem
+  // Klick schliessen; bricht man ab, meldet 'cancel' das zurück.
   const triggerPhoto = () => {
+    fileInputRef.current?.click();
     setShowScanner(false);
-    setTimeout(() => fileInputRef.current?.click(), 200);
   };
 
+  useEffect(() => {
+    const input = fileInputRef.current;
+    if (!input) return;
+    const onCancel = () => resetScanner();
+    input.addEventListener('cancel', onCancel);
+    return () => input.removeEventListener('cancel', onCancel);
+  }, [workspaceId]);
+
   const handlePhotoCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) { resetScanner(); return; }
+    const original = e.target.files?.[0];
+    e.target.value = '';
+    if (!original) { resetScanner(); return; }
     if (!workspaceId) return;
 
     setIsProcessing(true);
     showToast("📸 Lade Foto hoch...", "info", 10000);
 
     try {
+      const file = await compressImage(original);
       const storageRef = ref(storage, `workspaces/${workspaceId}/items/${Date.now()}_${file.name}`);
       await uploadBytes(storageRef, file);
       const downloadUrl = await getDownloadURL(storageRef);
@@ -325,7 +294,7 @@ export default function SuperScanner() {
 
       {/* TOAST MELDUNGEN */}
       {toastMessage && (
-        <div className={`absolute top-24 left-1/2 -translate-x-1/2 px-6 py-3 rounded-full shadow-2xl font-bold text-sm z-50 whitespace-nowrap border ${
+        <div className={`absolute top-24 left-1/2 -translate-x-1/2 px-6 py-3 rounded-2xl shadow-2xl font-bold text-sm z-50 w-max max-w-[90vw] text-center border ${
           toastMessage.type === 'success' ? 'bg-green-500/90 border-green-400 text-white' : 
           toastMessage.type === 'error' ? 'bg-red-500/90 border-red-400 text-white' : 
           'bg-slate-800 border-slate-600 text-white animate-pulse'
@@ -340,7 +309,11 @@ export default function SuperScanner() {
         {/* NORMALER SCANNER */}
         {showScanner && (
           <div className="w-full max-w-md overflow-hidden rounded-3xl relative z-10 border border-slate-700">
-             <div id="reader" className="w-full bg-black"></div>
+            <CodeScanner onScan={handleScan} />
+            <form onSubmit={handleManualCode} className="flex gap-2 p-3 bg-slate-800">
+              <input type="text" inputMode="numeric" value={manualCode} onChange={(e) => setManualCode(e.target.value)} placeholder="Barcode von Hand" aria-label="Barcode von Hand" className="flex-1 min-w-0 bg-slate-900 border border-slate-600 text-white rounded-lg px-3 py-2 text-sm outline-none focus:border-orange-500" />
+              <button type="submit" disabled={!manualCode.trim() || isProcessing} className="shrink-0 bg-orange-600 text-white font-bold text-sm px-4 rounded-lg disabled:opacity-40">Suchen</button>
+            </form>
           </div>
         )}
 
@@ -385,7 +358,7 @@ export default function SuperScanner() {
             </div>
 
             <div className="flex gap-2 mb-4">
-              <input type="url" placeholder="Shop-Link einfügen..." value={pastedUrl} onChange={(e) => setPastedUrl(e.target.value)} className="flex-1 bg-white text-slate-900 placeholder-slate-400 border border-slate-300 rounded-xl px-3 py-2 text-sm outline-none focus:border-orange-500" />
+              <input type="url" placeholder="Shop-Link einfügen..." value={pastedUrl} onChange={(e) => setPastedUrl(e.target.value)} className="flex-1 min-w-0 bg-white text-slate-900 placeholder-slate-400 border border-slate-300 rounded-xl px-3 py-2 text-sm outline-none focus:border-orange-500" />
               <button onClick={handleUrlSubmit} disabled={!pastedUrl || isProcessing} className="bg-orange-600 text-white px-4 py-2 rounded-xl font-bold disabled:opacity-50 text-sm">Laden</button>
             </div>
             
@@ -429,7 +402,7 @@ export default function SuperScanner() {
             </div>
 
             <div className="flex gap-2">
-              <input type="url" placeholder="Gefundenen Shop-Link einfügen..." value={pastedUrl} onChange={(e) => setPastedUrl(e.target.value)} className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-4 text-sm outline-none focus:border-orange-500" />
+              <input type="url" placeholder="Gefundenen Shop-Link einfügen..." value={pastedUrl} onChange={(e) => setPastedUrl(e.target.value)} className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-4 text-sm outline-none focus:border-orange-500" />
               <button onClick={handleUrlSubmit} disabled={!pastedUrl || isProcessing} className="bg-orange-600 text-white px-4 py-3 rounded-xl font-bold disabled:opacity-50 text-sm">Laden</button>
             </div>
 

@@ -40,3 +40,26 @@ export function isLowStock(item: any): boolean {
   }
   return item?.minQuantity != null && (Number(item.quantity) || 0) <= Number(item.minQuantity);
 }
+
+export const isListedInInventory = (item: any): boolean => !item?.shoppingOnly;
+
+// Änderungen, die ein neuer Füllstand auslöst: Knapp/Leer kommt auf die
+// Einkaufsliste, Voll nimmt das Item wieder herunter.
+export function updateForLevel(item: any, level: StockLevel): Record<string, unknown> {
+  const update: Record<string, unknown> = { stockLevel: level };
+  if (level === 'low' || level === 'empty') { if (!item?.onShoppingList) update.onShoppingList = true; }
+  else if (level === 'full' && item?.onShoppingList) update.onShoppingList = false;
+  return update;
+}
+
+// Dasselbe für gezählte Items: beim Unterschreiten des Mindestbestands drauf,
+// beim Wiederauffüllen über den Mindestbestand herunter.
+export function updateForQuantity(item: any, quantity: number): Record<string, unknown> {
+  const update: Record<string, unknown> = { quantity };
+  if (item?.minQuantity == null) return update;
+  const min = Number(item.minQuantity);
+  const before = Number(item.quantity) || 0;
+  if (quantity <= min && !item.onShoppingList) update.onShoppingList = true;
+  else if (quantity > min && before <= min && item.onShoppingList) update.onShoppingList = false;
+  return update;
+}

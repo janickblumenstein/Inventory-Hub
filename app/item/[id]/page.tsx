@@ -7,7 +7,11 @@ import Link from 'next/link';
 import QRCode from 'react-qr-code';
 import { useWorkspace } from '../../../context/WorkspaceContext';
 import { tryPrintNative, tryPrintLoanNative } from '../../../lib/brotherPrint';
-import { getStockMode, getStockLevel, STOCK_LEVELS, STOCK_LEVEL_ORDER, type StockLevel } from '../../../lib/stock';
+import { getStockMode, getStockLevel, updateForLevel, updateForQuantity, type StockLevel } from '../../../lib/stock';
+import { isOverdue } from '../../../lib/loans';
+import { resolveCategories } from '../../../lib/categories';
+import { shareText } from '../../../lib/share';
+import { LevelButtons } from '../../../components/ItemFields';
 
 // 🛒 DAS SHOP-LEXIKON FÜR DIE SCHNELLSUCHE
 const SUPPORTED_SHOPS: Record<string, { name: string, style: string, urlPattern: string }> = {
@@ -98,14 +102,10 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
         setPreferredShops(data.preferredShops || ['galaxus', 'hornbach', 'migros', 'coop']);
         setCustomShops(data.customShops || []);
 
-        const categoryMap: Record<string, boolean> = {};
-        if (data.categories) {
-          data.categories.forEach((c: any) => categoryMap[c.name] = c.lendable);
-        }
-        setLendableCategories(categoryMap);
       } else {
         setPreferredShops(['galaxus', 'hornbach', 'migros', 'coop']);
       }
+      setLendableCategories(Object.fromEntries(resolveCategories(settingsSnap.data()?.categories).map(c => [c.name, c.lendable])));
 
     } catch (error) {
       console.error("Fehler beim Laden:", error);
@@ -119,20 +119,21 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
     fetchItemAndLoans();
   }, [id, workspaceId]); 
 
-  const handleShareToShoppingList = async () => {
-    if (!item) return;
-    const bringFriendlyText = `${item.quantity}x ${item.name}`;
-    if (typeof navigator !== 'undefined' && navigator.share) {
-      try {
-        await navigator.share({ title: 'Einkauf', text: bringFriendlyText });
-        return;
-      } catch { /* abgebrochen -> Fallback */ }
-    }
+  const handleShare = async () => {
+    const result = await shareText('Einkauf', item.name);
+    if (result === 'copied') alert(`✅ „${item.name}“ kopiert.`);
+    if (result === 'failed') alert('Teilen/Kopieren fehlgeschlagen.');
+  };
+
+  const toggleShoppingList = async () => {
+    if (!workspaceId) return;
+    const onShoppingList = !item.onShoppingList;
+    setItem({ ...item, onShoppingList });
     try {
-      await navigator.clipboard.writeText(bringFriendlyText);
-      alert(`✅ Kopiert: "${bringFriendlyText}"\n\nÖffne jetzt Deine Bring!-App und füge den Text ein.`);
-    } catch (error) {
-      alert("Teilen/Kopieren fehlgeschlagen. Bitte manuell eintragen.");
+      await updateDoc(doc(db, 'workspaces', workspaceId, 'items', item.id), { onShoppingList });
+    } catch {
+      setItem(item);
+      alert('Fehler beim Speichern.');
     }
   };
 
@@ -144,11 +145,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
 
     setIsUpdating(true);
     try {
-      const update: any = { quantity: newQty };
-      // Mindestbestand unterschritten -> automatisch auf die Einkaufsliste
-      const hitsMinimum = item.minQuantity != null && newQty <= Number(item.minQuantity) && !item.onShoppingList;
-      if (hitsMinimum) update.onShoppingList = true;
-
+      const update = updateForQuantity(item, newQty);
       await updateDoc(doc(db, 'workspaces', workspaceId, 'items', item.id), update);
       setItem({ ...item, ...update });
 
@@ -183,8 +180,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
     if (!item || !workspaceId) return;
     setIsUpdating(true);
     try {
-      const update: any = { stockLevel: level };
-      if ((level === 'low' || level === 'empty') && !item.onShoppingList) update.onShoppingList = true;
+      const update = updateForLevel(item, level);
       await updateDoc(doc(db, 'workspaces', workspaceId, 'items', item.id), update);
       setItem({ ...item, ...update });
     } catch {
@@ -258,6 +254,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
       window.location.origin
     );
     if (handled) return;
+    setPrintLabel(false);
     setPrintLoan(loan);
     setTimeout(() => { window.print(); }, 200);
   };
@@ -273,6 +270,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
       window.location.origin
     );
     if (handled) return;
+    setPrintLoan(null);
     setPrintLabel(true);
     setTimeout(() => { window.print(); }, 200);
   };
@@ -292,7 +290,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
   };
 
   if (loading || !workspaceId) return <div className="p-8 text-center text-slate-500 animate-pulse">Lade Daten...</div>;
-  if (!item) return <div className="p-8 text-center text-red-500">Item existiert nicht.</div>;
+  if (!item) return <div className="p-8 text-center text-slate-600">Dieses Item gibt es nicht mehr.<Link href="/" className="block mt-4 text-orange-700 font-bold">← Dashboard</Link></div>;
 
   const warranty = item.purchaseDate ? checkWarranty(item.purchaseDate) : null;
   const totalQty = item.quantity || 0;
@@ -314,7 +312,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
             
             <div className="flex flex-col sm:flex-row gap-6 mb-8">
               {/* BILD BEREICH */}
-              <div className="w-full sm:w-40 h-40 bg-white rounded-xl border border-slate-200 flex items-center justify-center p-2 shrink-0 shadow-sm overflow-hidden">
+              <div className={`${item.imageUrl ? '' : 'hidden sm:flex'} w-full sm:w-40 h-40 bg-white rounded-xl border border-slate-200 flex items-center justify-center p-2 shrink-0 shadow-sm overflow-hidden`}>
                 {item.imageUrl ? (
                   <img src={item.imageUrl} alt={item.name} className="w-full h-full object-contain mix-blend-multiply" />
                 ) : (
@@ -325,27 +323,33 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
               {/* TITEL & INFOS */}
               <div className="flex-1 flex flex-col items-start">
                 <div className="w-full flex flex-col sm:flex-row justify-between items-start gap-4 mb-2">
-                  <h1 className="text-3xl font-bold text-slate-900 leading-tight">{item.name}</h1>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 leading-tight break-words min-w-0">{item.name}</h1>
+                  <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                     <button
-                      onClick={handleShareToShoppingList}
-                      className="bg-orange-100 hover:bg-orange-200 text-orange-700 px-3 py-2 rounded-lg transition text-sm font-bold flex items-center gap-2"
-                      title="Auf Einkaufsliste setzen"
+                      onClick={toggleShoppingList}
+                      aria-pressed={!!item.onShoppingList}
+                      className={`px-2.5 py-2 rounded-lg transition text-sm font-bold whitespace-nowrap ${item.onShoppingList ? 'bg-red-600 text-white' : 'bg-orange-100 hover:bg-orange-200 text-orange-800'}`}
+                      title={item.onShoppingList ? 'Von der Einkaufsliste nehmen' : 'Auf die Einkaufsliste setzen'}
                     >
-                      🛒 <span className="hidden sm:inline">Einkauf</span>
+                      🛒 {item.onShoppingList ? '✓' : '+'}
                     </button>
+                    <button onClick={handleShare} className="bg-slate-100 hover:bg-slate-200 text-slate-600 px-2.5 py-2 rounded-lg transition text-sm" title="Teilen" aria-label="Teilen">📤</button>
                     <button
                       onClick={handlePrintLabel}
-                      className="bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-2 rounded-lg transition text-sm font-medium"
+                      className="bg-slate-100 hover:bg-slate-200 text-slate-600 px-2.5 py-2 rounded-lg transition text-sm font-medium"
                       title="QR-Etikett drucken"
                     >
                       🖨️ <span className="hidden sm:inline">Etikett</span>
                     </button>
-                    <Link href={`/item/${item.id}/edit`} className="bg-slate-100 hover:bg-slate-200 text-slate-600 px-3 py-2 rounded-lg transition text-sm font-medium">
+                    <Link href={`/item/${item.id}/edit`} className="bg-slate-100 hover:bg-slate-200 text-slate-600 px-2.5 py-2 rounded-lg transition text-sm font-medium whitespace-nowrap">
                       ✏️ Bearbeiten
                     </Link>
                   </div>
                 </div>
+
+                {location && (
+                  <Link href={`/locations/${location.id}`} className="text-sm font-bold text-orange-700 hover:underline mb-3">📍 {location.name}</Link>
+                )}
 
                 {item.ean && (
                   <p className="text-xs font-mono font-bold text-slate-400 bg-slate-100 px-2 py-1 rounded-md mb-3 border border-slate-200">
@@ -398,27 +402,9 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
             ) : getStockMode(item) === 'level' ? (
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 mb-6">
                 <p className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-3">Füllstand</p>
-                <div className="grid grid-cols-4 gap-2">
-                  {STOCK_LEVEL_ORDER.map(level => {
-                    const cfg = STOCK_LEVELS[level];
-                    const isActive = getStockLevel(item) === level;
-                    return (
-                      <button
-                        key={level}
-                        onClick={() => setStockLevelValue(level)}
-                        disabled={isUpdating}
-                        className={`py-3 rounded-xl border-2 font-bold text-xs transition flex flex-col items-center gap-1 ${
-                          isActive ? cfg.badge + ' shadow-inner scale-[1.03]' : 'bg-white text-slate-400 border-slate-200 hover:border-slate-300'
-                        }`}
-                      >
-                        <span className="text-lg">{cfg.emoji}</span>
-                        {cfg.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                {(getStockLevel(item) === 'low' || getStockLevel(item) === 'empty') && (
-                  <p className="text-[11px] font-bold text-red-600 mt-3">⚠️ Nachschub nötig – steht auf der Einkaufsliste.</p>
+                <LevelButtons value={getStockLevel(item)} onChange={setStockLevelValue} disabled={isUpdating} />
+                {item.onShoppingList && (
+                  <p className="text-[11px] font-bold text-red-600 mt-3">🛒 Steht auf der Einkaufsliste.</p>
                 )}
               </div>
             ) : (
@@ -522,6 +508,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
                               Seit: {new Date(loan.borrowDate).toLocaleDateString('de-CH')}
                               {loan.expectedReturnDate && ` • Zurück am: ${new Date(loan.expectedReturnDate).toLocaleDateString('de-CH')}`}
                             </p>
+                            {isOverdue(loan) && <p className="text-xs font-bold text-red-600 mt-1">Überfällig</p>}
                           </div>
                           <div className="flex gap-2 w-full sm:w-auto">
                             <button onClick={() => handlePrintLoan(loan)} className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded border border-slate-200 transition" title="Verleih-Etikett drucken">🖨️ Kleber</button>
@@ -535,7 +522,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
               </div>
             )}
 
-            {(item.price || item.purchaseDate || item.receiptUrl) && (
+            {(Number(item.price) > 0 || item.purchaseDate || item.receiptUrl) && (
               <div className="mb-8 border-t border-slate-100 pt-6">
                 <h3 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-4 flex items-center gap-2">
                   🧾 Garantie & Buchhaltung
@@ -543,7 +530,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
                 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-50 p-5 rounded-xl border border-slate-200">
                   <div className="space-y-4">
-                    {item.price && (
+                    {Number(item.price) > 0 && (
                       <div>
                         <p className="text-xs text-slate-500 uppercase tracking-wider font-semibold">Kaufpreis</p>
                         <p className="text-2xl font-bold text-slate-900">{Number(item.price).toFixed(2)} CHF</p>
@@ -629,7 +616,10 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
             <p className="mt-1 text-[10px] font-black uppercase tracking-widest text-black leading-tight truncate w-full px-1">{item.name}</p>
             <p className="text-[9px] font-bold text-black mt-0.5 border-b border-black pb-0.5">Eigentum: {ownerName}</p>
             <p className="text-[9px] text-black mt-0.5 leading-none">An: {printLoan.borrowerName} ({printLoan.quantity}x)</p>
-            {printLoan.expectedReturnDate && <p className="text-[8px] text-black mt-0.5">Zurück: {new Date(printLoan.expectedReturnDate).toLocaleDateString('de-CH')}</p>}
+            <p className="text-[8px] text-black mt-0.5">
+              Seit: {new Date(printLoan.borrowDate).toLocaleDateString('de-CH')}
+              {printLoan.expectedReturnDate && ` · Zurück: ${new Date(printLoan.expectedReturnDate).toLocaleDateString('de-CH')}`}
+            </p>
           </div>
         )}
       </div>
@@ -641,8 +631,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
             <QRCode value={window.location.href} size={64} level="M" />
             <div className="text-left min-w-0">
               <p className="text-sm font-black uppercase tracking-tight text-black leading-tight break-words">{item.name}</p>
-              {location?.code && <p className="text-[9px] font-mono text-black mt-0.5">📍 {location.code}</p>}
-              {ownerName && <p className="text-[9px] font-bold text-black mt-0.5">{ownerName}</p>}
+              {item.tags?.length > 0 && <p className="text-[9px] text-black mt-0.5">{item.tags.slice(0, 3).join(' · ')}</p>}
             </div>
           </div>
         </div>

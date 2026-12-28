@@ -2,12 +2,13 @@
 
 import { useState, useEffect } from 'react';
 import { db, storage } from '../../lib/firebase';
-import { collection, addDoc, getDocs, doc, deleteDoc, query, orderBy, getDoc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, doc, query, orderBy, getDoc, where, writeBatch } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import QRCode from 'react-qr-code';
 import { useWorkspace } from '../../context/WorkspaceContext';
+import { compressImage } from '../../lib/image';
 import { tryPrintLocationsNative } from '../../lib/brotherPrint';
 import { buildLocationLabelUrl } from '../../lib/labelImage';
 
@@ -80,9 +81,10 @@ export default function LocationsManager() {
     try {
       let imageUrl = "";
       if (imageFile) {
+        const upload = await compressImage(imageFile);
         // FIX: Bild-Pfad in den Workspace-Ordner umgebogen!
-        const fileRef = ref(storage, `workspaces/${workspaceId}/locations/${Date.now()}_${imageFile.name}`);
-        await uploadBytes(fileRef, imageFile);
+        const fileRef = ref(storage, `workspaces/${workspaceId}/locations/${Date.now()}_${upload.name}`);
+        await uploadBytes(fileRef, upload);
         imageUrl = await getDownloadURL(fileRef);
       }
 
@@ -105,12 +107,37 @@ export default function LocationsManager() {
     }
   };
 
-  const handleDelete = async (id: string) => {
+  // Inhalt und Unterorte rücken beim Löschen eine Ebene nach oben, statt an
+  // einem Ort zu hängen, den es nicht mehr gibt.
+  const handleDelete = async (loc: any) => {
     if (!workspaceId) return;
-    if (confirm("Lagerort wirklich löschen?")) {
-      // FIX: Lösch-Pfad in den Workspace-Ordner umgebogen!
-      await deleteDoc(doc(db, 'workspaces', workspaceId, 'locations', id));
+    try {
+      const children = locations.filter(l => l.parentId === loc.id);
+      const itemSnap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'items'), where('locationId', '==', loc.id)));
+      const parent = locations.find(l => l.id === loc.parentId);
+      const parts = [
+        itemSnap.size > 0 ? `${itemSnap.size} ${itemSnap.size === 1 ? 'Item' : 'Items'}` : '',
+        children.length > 0 ? `${children.length} ${children.length === 1 ? 'Unterort' : 'Unterorte'}` : '',
+      ].filter(Boolean);
+      const consequence = parts.length > 0
+        ? `\n\n${parts.join(' und ')} ${itemSnap.size + children.length === 1 ? 'kommt' : 'kommen'} nach ${parent ? `„${parent.name}“` : 'oben („Ohne Lagerort“ bzw. Haupt-Ort)'}.`
+        : '';
+      if (!confirm(`„${loc.name}“ wirklich löschen?${consequence}`)) return;
+
+      const ops: ((b: ReturnType<typeof writeBatch>) => void)[] = [
+        ...itemSnap.docs.map(d => (b: ReturnType<typeof writeBatch>) => { b.update(d.ref, { locationId: parent?.id || '', tagX: null, tagY: null }); }),
+        ...children.map(c => (b: ReturnType<typeof writeBatch>) => { b.update(doc(db, 'workspaces', workspaceId, 'locations', c.id), { parentId: parent?.id || null }); }),
+        b => { b.delete(doc(db, 'workspaces', workspaceId, 'locations', loc.id)); },
+      ];
+      // Firestore erlaubt höchstens 500 Änderungen pro Paket.
+      for (let i = 0; i < ops.length; i += 450) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + 450).forEach(op => op(batch));
+        await batch.commit();
+      }
       fetchLocations();
+    } catch {
+      alert('Löschen hat nicht geklappt.');
     }
   };
 
@@ -159,7 +186,7 @@ export default function LocationsManager() {
             <div>
               <label className="block text-xs font-semibold text-slate-500 mb-1">Steht innerhalb von...</label>
               <select value={parentLocId} onChange={(e) => setParentLocId(e.target.value)} className="w-full p-3 bg-white border border-slate-300 rounded-xl text-slate-900 font-bold outline-none focus:border-orange-500">
-                <option value="">-- Haupt-Lagerort (Kein Eltern-Ort) --</option>
+                <option value="">– nichts (Haupt-Ort) –</option>
                 {hierarchicalLocs.map(loc => (
                   <option key={loc.id} value={loc.id}>
                     {'\u00A0\u00A0\u00A0'.repeat(loc.depth)}{loc.depth > 0 ? '↳ ' : ''}{loc.name}
@@ -179,6 +206,7 @@ export default function LocationsManager() {
     <input type="file" accept="image/*" onChange={(e) => e.target.files && setImageFile(e.target.files[0])} className="hidden" />
   </label>
 </div>
+            {imageFile && <p className="text-xs text-slate-600">✓ Foto gewählt</p>}
 
             <button type="submit" disabled={isSaving} className="w-full bg-slate-800 text-white font-bold py-3 rounded-xl hover:bg-slate-900 transition mt-2 shadow-sm disabled:opacity-50">
               {isSaving ? 'Speichere...' : '+ Ort anlegen'}
@@ -187,34 +215,28 @@ export default function LocationsManager() {
         </div>
 
         <div className="space-y-3">
-          <h2 className="text-sm font-bold text-slate-400 uppercase tracking-wider px-1">Deine Logistik-Struktur</h2>
+          <h2 className="text-sm font-bold text-slate-400 uppercase tracking-wider px-1">Deine Orte</h2>
           {hierarchicalLocs.length === 0 && (
              <p className="text-slate-400 text-sm italic px-1">Noch keine Lagerorte angelegt.</p>
           )}
           {hierarchicalLocs.map(loc => (
-            <div key={loc.id} className="flex items-center bg-white p-3 rounded-xl border border-slate-200 shadow-sm relative overflow-hidden" style={{ marginLeft: `${loc.depth * 20}px` }}>
+            <div key={loc.id} className="flex items-center bg-white p-3 rounded-xl border border-slate-200 shadow-sm relative overflow-hidden" style={{ marginLeft: `${Math.min(loc.depth, 4) * 14}px` }}>
               
               {loc.depth === 0 && <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-slate-800"></div>}
-              {loc.depth > 0 && <div className="text-slate-300 mr-2 ml-1 font-bold">↳</div>}
+              
 
-              <div className="w-12 h-12 rounded-lg bg-slate-100 flex-shrink-0 border border-slate-200 overflow-hidden mr-3 flex items-center justify-center text-slate-400 text-xs">
-                {loc.imageUrl ? <img src={loc.imageUrl} alt={loc.name} className="w-full h-full object-cover" /> : 'Kein Bild'}
+              <div className="w-12 h-12 rounded-lg bg-slate-100 flex-shrink-0 border border-slate-200 overflow-hidden mr-3 flex items-center justify-center text-xl">
+                {loc.imageUrl ? <img src={loc.imageUrl} alt={loc.name} className="w-full h-full object-cover" /> : '🗄️'}
               </div>
 
-              <div className="flex-1 min-w-0">
-                <p className={`font-bold text-slate-800 truncate ${loc.depth === 0 ? 'text-lg' : 'text-md'}`}>{loc.name}</p>
-                <div className="flex gap-2 items-center mt-0.5">
-                  <span className="bg-slate-100 text-slate-500 text-[10px] font-mono px-2 py-0.5 rounded border border-slate-200">
-                    {loc.code || 'NO-CODE'}
-                  </span>
-                </div>
-              </div>
+              <Link href={`/locations/${loc.id}`} className="flex-1 min-w-0 py-1">
+                <p className={`font-bold text-slate-800 break-words leading-snug ${loc.depth === 0 ? 'text-lg' : ''}`}>{loc.name}</p>
+                <span className="text-[11px] text-slate-500 font-mono">{loc.code || 'ohne Code'}</span>
+              </Link>
 
-              <div className="flex gap-1">
-                {/* NEU: Der Bearbeiten-Button */}
-                <Link href={`/locations/${loc.id}`} className="text-slate-400 hover:text-orange-600 p-2 transition text-lg" title="Bearbeiten">✏️</Link>
+              <div className="flex shrink-0">
                 <button onClick={() => handlePrint(loc)} className="text-slate-400 hover:text-slate-800 p-2 transition text-lg" title="Etikett drucken">🖨️</button>
-                <button onClick={() => handleDelete(loc.id)} className="text-slate-300 hover:text-red-500 p-2 transition text-lg" title="Löschen">🗑️</button>
+                <button onClick={() => handleDelete(loc)} className="text-slate-300 hover:text-red-500 p-2 transition text-lg" title="Löschen">🗑️</button>
               </div>
             </div>
           ))}

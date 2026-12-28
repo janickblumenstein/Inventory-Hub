@@ -1,14 +1,20 @@
 "use client";
 
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import { db } from '../lib/firebase';
-import { collection, getDocs, orderBy, query, writeBatch, doc, getDoc, setDoc, updateDoc, addDoc } from 'firebase/firestore';
+import { collection, getDocs, orderBy, query, writeBatch, doc, getDoc, updateDoc, addDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import QRCode from 'react-qr-code';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { tryPrintNative } from '../lib/brotherPrint';
-import { getStockMode, getStockLevel, nextStockLevel, isLowStock, STOCK_LEVELS } from '../lib/stock';
+import { getStockMode, getStockLevel, nextStockLevel, isLowStock, isListedInInventory, updateForLevel, updateForQuantity, STOCK_LEVELS } from '../lib/stock';
+import { resolveCategories } from '../lib/categories';
+import { itemSearchText, matchesQuery } from '../lib/search';
+import { shareText } from '../lib/share';
+import QuickCommand, { type QuickChange } from '../components/QuickCommand';
+
+const VIEW_KEY = 'shedsync_dashboard_view';
 
 // Such-URLs der Standard-Shops (für den Schnell-Link in der Einkaufsliste)
 const SHOP_SEARCH_URLS: Record<string, string> = {
@@ -34,7 +40,10 @@ export default function Dashboard() {
   const [ownerName, setOwnerName] = useState('');
   const [brotherPrinter, setBrotherPrinter] = useState<any>(null);
   const [preferredShops, setPreferredShops] = useState<string[]>(['galaxus']);
+  const [customShops, setCustomShops] = useState<{ urlPattern: string }[]>([]);
   const [printItems, setPrintItems] = useState<any[]>([]);
+  const [showQuick, setShowQuick] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; undo?: () => void } | null>(null);
   
   // 🔥 NEU: Tab Navigation
   const [activeTab, setActiveTab] = useState<'inventory' | 'inbox' | 'shopping'>('inventory');
@@ -42,7 +51,9 @@ export default function Dashboard() {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedFilterTags, setSelectedFilterTags] = useState<string[]>([]);
   const [groupBy, setGroupBy] = useState<'location' | 'category' | 'none'>('location');
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const scrollRef = useRef(0);
+  const viewRestored = useRef(false);
 
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(new Set());
@@ -67,11 +78,12 @@ export default function Dashboard() {
       const settingsSnap = await getDoc(doc(workspaceRef, 'settings', 'main'));
       if (settingsSnap.exists()) {
         const settingsData = settingsSnap.data();
-        if (settingsData.categories) setCategories(settingsData.categories);
         setOwnerName(settingsData.ownerName || '');
         setBrotherPrinter(settingsData.brotherPrinter || null);
         setPreferredShops(settingsData.preferredShops || ['galaxus']);
+        setCustomShops(settingsData.customShops || []);
       }
+      setCategories(resolveCategories(settingsSnap.data()?.categories));
 
       const itemsQuery = query(collection(workspaceRef, 'items'), orderBy('createdAt', 'desc'));
       const itemsSnap = await getDocs(itemsQuery);
@@ -82,12 +94,6 @@ export default function Dashboard() {
       });
       setItems(fetchedItems);
       
-      const initialExpanded: Record<string, boolean> = {};
-      fetchedItems.forEach(item => {
-        initialExpanded[getRootLocationName(item.locationId, locList)] = true;
-        initialExpanded[item.category || 'ALLGEMEIN'] = true;
-      });
-      setExpandedGroups(initialExpanded);
     } catch (error) {
       console.error("Fehler beim Laden der Workspace-Daten:", error);
     } finally {
@@ -109,22 +115,60 @@ export default function Dashboard() {
     }
   }, [workspaceId]);
 
+  // Beim Zurückkommen (z.B. von einem Item) Tab, Suche und Position wiederherstellen.
+  useEffect(() => {
+    try {
+      const view = JSON.parse(sessionStorage.getItem(VIEW_KEY) || '{}');
+      if (view.activeTab) setActiveTab(view.activeTab);
+      if (view.searchTerm) setSearchTerm(view.searchTerm);
+      if (view.selectedFilterTags) setSelectedFilterTags(view.selectedFilterTags);
+      if (view.groupBy) setGroupBy(view.groupBy);
+      if (view.collapsedGroups) setCollapsedGroups(view.collapsedGroups);
+      scrollRef.current = view.scroll || 0;
+    } catch { /* ohne gemerkten Stand weiter */ }
+  }, []);
+
+  useEffect(() => {
+    if (loading) return;
+    if (!viewRestored.current) {
+      viewRestored.current = true;
+      window.scrollTo(0, scrollRef.current);
+    }
+    const save = () => {
+      try {
+        sessionStorage.setItem(VIEW_KEY, JSON.stringify({ activeTab, searchTerm, selectedFilterTags, groupBy, collapsedGroups, scroll: scrollRef.current }));
+      } catch { /* privater Modus */ }
+    };
+    const onScroll = () => { scrollRef.current = window.scrollY; };
+    save();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => { window.removeEventListener('scroll', onScroll); save(); };
+  }, [loading, activeTab, searchTerm, selectedFilterTags, groupBy, collapsedGroups]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 6000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
   // 🔥 NEU: Tab-Spezifische Filterung
-  const inboxItemsCount = items.filter(i => !i.category || i.category.trim() === '').length;
+  const isInbox = (i: any) => isListedInInventory(i) && (!i.category || i.category.trim() === '');
+  const inboxItemsCount = items.filter(isInbox).length;
   const shoppingItemsCount = items.filter(i => i.onShoppingList === true).length;
+  const isSearching = searchTerm.trim() !== '';
 
   const currentTabItems = useMemo(() => {
-    if (activeTab === 'inbox') return items.filter(i => !i.category || i.category.trim() === '');
+    if (activeTab === 'inbox') return items.filter(isInbox);
     if (activeTab === 'shopping') return items.filter(i => i.onShoppingList === true);
-    // Standard: Inventar (Nur sortierte Items ODER wenn wir im Shopping/Inbox waren, blenden wir sie hier aus)
-    return items.filter(i => i.category && i.category.trim() !== '');
-  }, [items, activeTab]);
+    // Wer sucht, will auch finden, was noch nicht einsortiert ist.
+    return items.filter(i => isListedInInventory(i) && (isSearching || !isInbox(i)));
+  }, [items, activeTab, isSearching]);
 
   const availableTags = useMemo(() => {
-    const tags = new Set<string>();
-    currentTabItems.forEach(item => { if (item.tags) item.tags.forEach((t: string) => tags.add(t)); });
-    selectedFilterTags.forEach(t => tags.add(t));
-    return Array.from(tags).sort();
+    const counts = new Map<string, number>();
+    selectedFilterTags.forEach(t => counts.set(t, Infinity));
+    currentTabItems.forEach(item => item.tags?.forEach((t: string) => counts.set(t, (counts.get(t) || 0) + 1)));
+    return Array.from(counts).sort((a, b) => b[1] === a[1] ? a[0].localeCompare(b[0]) : b[1] - a[1]).map(([t]) => t);
   }, [currentTabItems, selectedFilterTags]);
 
   const tagsOnSelectedItems = useMemo(() => {
@@ -141,7 +185,7 @@ export default function Dashboard() {
   };
 
   const toggleGroup = (groupName: string) => {
-    setExpandedGroups(prev => ({ ...prev, [groupName]: !prev[groupName] }));
+    setCollapsedGroups(prev => ({ ...prev, [groupName]: !prev[groupName] }));
   };
 
   const getRootLocationName = (locId: string, allLocs: any[]): string => {
@@ -166,22 +210,22 @@ export default function Dashboard() {
   const filteredItems = useMemo(() => {
     return currentTabItems.filter(item => {
       if (scannedLocationFilter && item.locationId !== scannedLocationFilter) return false;
-      const matchesSearch = searchTerm === "" || 
-        item.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        item.ean?.includes(searchTerm) || // 🔥 NEU: EAN in Suche aufgenommen
-        item.tags?.some((tag: string) => tag.toLowerCase().includes(searchTerm.toLowerCase()));
+      const path = `${getRootLocationName(item.locationId, locations)} ${getSubPath(item.locationId, locations)}`;
+      const matchesSearch = !isSearching || matchesQuery(itemSearchText(item, item.locationId ? path : ''), searchTerm);
       const matchesChips = selectedFilterTags.length === 0 || 
         selectedFilterTags.every(filterTag => item.tags?.includes(filterTag));
       return matchesSearch && matchesChips;
     });
-  }, [currentTabItems, searchTerm, selectedFilterTags, scannedLocationFilter]);
+  }, [currentTabItems, searchTerm, isSearching, selectedFilterTags, scannedLocationFilter, locations]);
 
   const groupedItems = useMemo(() => {
     if (groupBy === 'none') return { 'Alle Items': filteredItems };
     const groups: Record<string, any[]> = {};
     filteredItems.forEach(item => {
       let key = 'Unbekannt';
-      if (groupBy === 'location') {
+      if (item.shoppingOnly) {
+        key = 'Weitere Einkäufe';
+      } else if (groupBy === 'location') {
         key = getRootLocationName(item.locationId, locations);
         item.subPath = getSubPath(item.locationId, locations); 
       } else if (groupBy === 'category') {
@@ -306,22 +350,85 @@ export default function Dashboard() {
     if (!workspaceId) return;
     const item = items.find(i => i.id === itemId);
     if (!item) return;
-    const newQty = Math.max(0, (Number(item.quantity) || 0) + delta);
+    const before = Number(item.quantity) || 0;
+    const newQty = Math.max(0, before + delta);
+    if (newQty === before) return;
+    // Im Einkaufs-Tab nimmt erst „Gekauft“ den Eintrag von der Liste, sonst
+    // verschwände er unter dem Finger, während man die Menge hochzählt.
+    const update = updateForQuantity(item, newQty);
+    if (activeTab === 'shopping') delete update.onShoppingList;
+    await saveItemUpdate(item, update, newQty - before);
+  };
 
-    const hitsMinimum = item.minQuantity != null && newQty <= Number(item.minQuantity) && !item.onShoppingList;
-    setItems(prev => prev.map(i => i.id === itemId ? { ...i, quantity: newQty, onShoppingList: hitsMinimum ? true : i.onShoppingList } : i));
+  const saveItemUpdate = async (item: any, update: Record<string, unknown>, delta = 0): Promise<boolean> => {
+    if (!workspaceId) return false;
+    setItems(prev => prev.map(i => i.id === item.id ? { ...i, ...update } : i));
     try {
-      const update: any = { quantity: newQty };
-      if (hitsMinimum) update.onShoppingList = true;
-      await updateDoc(doc(db, 'workspaces', workspaceId, 'items', itemId), update);
+      const itemRef = doc(db, 'workspaces', workspaceId, 'items', item.id);
+      await updateDoc(itemRef, update);
       // Bewegung loggen (Basis für den Ø-Verbrauch)
-      addDoc(collection(db, 'workspaces', workspaceId, 'items', itemId, 'movements'), {
-        delta,
-        at: new Date().toISOString(),
-      }).catch(() => {});
+      if (delta !== 0) addDoc(collection(itemRef, 'movements'), { delta, at: new Date().toISOString() }).catch(() => {});
+      return true;
     } catch {
-      alert('Fehler beim Speichern der Menge.');
+      setItems(prev => prev.map(i => i.id === item.id ? item : i));
+      alert('Fehler beim Speichern.');
+      return false;
     }
+  };
+
+  // ✓ Gekauft: von der Liste nehmen, Füllstand-Items gelten wieder als voll.
+  const markBought = async (item: any, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!workspaceId) return;
+    if (item.shoppingOnly) { await removeShoppingEntry(item); return; }
+    const update: Record<string, unknown> = { onShoppingList: false };
+    if (getStockMode(item) === 'level') update.stockLevel = 'full';
+    if (!await saveItemUpdate(item, update)) return;
+    setNotice({
+      text: `${item.name} gekauft`,
+      undo: () => saveItemUpdate(item, { onShoppingList: true, ...(update.stockLevel ? { stockLevel: getStockLevel(item) } : {}) }),
+    });
+  };
+
+  // Notierte Einkäufe ohne Inventar-Item verschwinden nach dem Kauf ganz.
+  const removeShoppingEntry = async (item: any): Promise<boolean> => {
+    const { id, subPath: _subPath, ...data } = item;
+    const itemRef = doc(db, 'workspaces', workspaceId!, 'items', id);
+    setItems(prev => prev.filter(i => i.id !== id));
+    try {
+      await deleteDoc(itemRef);
+      setNotice({
+        text: `${item.name} erledigt`,
+        undo: async () => { await setDoc(itemRef, data); setItems(prev => [item, ...prev]); },
+      });
+      return true;
+    } catch {
+      setItems(prev => [item, ...prev]);
+      alert('Fehler beim Speichern.');
+      return false;
+    }
+  };
+
+  const applyQuickChanges = async (changes: QuickChange[]): Promise<boolean> => {
+    for (const change of changes) {
+      if (change.kind === 'update') {
+        if (!await saveItemUpdate(change.item, change.update, change.delta)) return false;
+      } else if (change.kind === 'remove') {
+        if (!await removeShoppingEntry(change.item)) return false;
+      } else {
+        const entry = { name: change.name, shoppingOnly: true, onShoppingList: true, category: '', tags: [], quantity: 1, locationId: '', createdAt: new Date().toISOString() };
+        try {
+          const ref = await addDoc(collection(db, 'workspaces', workspaceId!, 'items'), entry);
+          setItems(prev => [{ id: ref.id, ...entry }, ...prev]);
+        } catch {
+          alert('Fehler beim Speichern.');
+          return false;
+        }
+      }
+    }
+    setNotice({ text: changes.length === 1 ? 'Gespeichert' : `${changes.length} Änderungen gespeichert` });
+    return true;
   };
 
   // ⚠️ Items mit Nachschubbedarf (Zähl- oder Füllstand-Modus), die noch
@@ -338,15 +445,7 @@ export default function Dashboard() {
     if (!workspaceId) return;
     const item = items.find(i => i.id === itemId);
     if (!item) return;
-    const level = nextStockLevel(getStockLevel(item));
-    const update: any = { stockLevel: level };
-    if ((level === 'low' || level === 'empty') && !item.onShoppingList) update.onShoppingList = true;
-    setItems(prev => prev.map(i => i.id === itemId ? { ...i, ...update } : i));
-    try {
-      await updateDoc(doc(db, 'workspaces', workspaceId, 'items', itemId), update);
-    } catch {
-      alert('Fehler beim Speichern.');
-    }
+    await saveItemUpdate(item, updateForLevel(item, nextStockLevel(getStockLevel(item))));
   };
 
   const handleAddLowStockToShopping = async () => {
@@ -364,29 +463,18 @@ export default function Dashboard() {
   // 🔍 Schnell-Link in den Shop: gespeicherter Produktlink oder Suche im Lieblings-Shop
   const getShopUrl = (item: any): string => {
     if (item.productUrl) return item.productUrl;
-    const pattern = SHOP_SEARCH_URLS[preferredShops[0]] || SHOP_SEARCH_URLS.galaxus;
+    const pattern = SHOP_SEARCH_URLS[preferredShops[0]] || customShops[0]?.urlPattern || SHOP_SEARCH_URLS.galaxus;
     return `${pattern}${encodeURIComponent(item.name || '')}`;
   };
 
   // 📋 Ganze Einkaufsliste teilen (Bring!, WhatsApp …) – sonst kopieren.
-  const handleCopyShoppingList = async () => {
-    const list = items
-      .filter(i => i.onShoppingList)
-      .map(i => `${i.quantity || 1}x ${i.name || 'Item'}`)
-      .join('\n');
+  const handleShareShoppingList = async () => {
+    // Bewusst ohne Zahl: item.quantity ist der Bestand zuhause, nicht die Einkaufsmenge.
+    const list = items.filter(i => i.onShoppingList).map(i => i.name || 'Item').join('\n');
     if (!list) return;
-    if (typeof navigator !== 'undefined' && navigator.share) {
-      try {
-        await navigator.share({ title: 'Einkaufsliste', text: list });
-        return;
-      } catch { /* abgebrochen -> Fallback */ }
-    }
-    try {
-      await navigator.clipboard.writeText(list);
-      alert(`✅ Einkaufsliste kopiert (${shoppingItemsCount} Positionen).\n\nJetzt in Bring!, WhatsApp o.ä. einfügen.`);
-    } catch {
-      alert('Teilen/Kopieren fehlgeschlagen.');
-    }
+    const result = await shareText('Einkaufsliste', list);
+    if (result === 'copied') alert(`✅ Einkaufsliste kopiert (${shoppingItemsCount} Positionen).\n\nJetzt in Bring!, WhatsApp o.ä. einfügen.`);
+    if (result === 'failed') alert('Teilen/Kopieren fehlgeschlagen.');
   };
 
   // 🔥 NEU: Einkaufsliste Toggle Funktion
@@ -395,12 +483,8 @@ export default function Dashboard() {
     e.stopPropagation();
     if (!workspaceId) return;
     
-    setItems(items.map(item => item.id === itemId ? { ...item, onShoppingList: !currentState } : item));
-    try {
-      await updateDoc(doc(db, 'workspaces', workspaceId, 'items', itemId), { onShoppingList: !currentState });
-    } catch (error) {
-      alert("Fehler beim Aktualisieren.");
-    }
+    const item = items.find(i => i.id === itemId);
+    if (item) await saveItemUpdate(item, { onShoppingList: !currentState });
   };
 
   // ==========================================
@@ -446,7 +530,7 @@ export default function Dashboard() {
 
   return (
     <>
-    <div className={`min-h-screen bg-slate-50 print:hidden ${isSelectionMode ? 'pb-40' : 'pb-20'}`}>
+    <div className={`min-h-screen bg-slate-50 print:hidden ${isSelectionMode ? 'pb-40' : 'pb-28'}`}>
 
       <header className="bg-slate-900 text-white pt-6 pb-6 px-4 md:px-8 shadow-md transition-all sticky top-0 z-40">
         <div className="max-w-5xl mx-auto flex justify-between items-center">
@@ -495,21 +579,21 @@ export default function Dashboard() {
       <main className="max-w-5xl mx-auto p-4 md:p-8 mt-4 relative">
         
         {/* 🔥 NEU: DIE TABS (Inventar, Inbox, Shopping) */}
-        <div className="flex gap-2 p-1 bg-slate-200/50 rounded-xl mb-6 overflow-x-auto hide-scrollbar">
+        <div className="flex gap-1 sm:gap-2 p-1 bg-slate-200/50 rounded-xl mb-6">
           <button 
             onClick={() => { setActiveTab('inventory'); setSelectedItemIds(new Set()); }}
-            className={`flex-1 py-2.5 px-4 rounded-lg font-bold text-sm whitespace-nowrap transition-all ${activeTab === 'inventory' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'}`}
+            className={`flex-auto py-2.5 px-1.5 sm:px-4 rounded-lg font-bold text-xs min-[400px]:text-sm whitespace-nowrap transition-all ${activeTab === 'inventory' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'}`}
           >
             📦 Inventar
           </button>
           
           <button 
             onClick={() => { setActiveTab('inbox'); setSelectedItemIds(new Set()); }}
-            className={`flex-1 py-2.5 px-4 rounded-lg font-bold text-sm whitespace-nowrap transition-all flex items-center justify-center gap-2 ${activeTab === 'inbox' ? 'bg-white text-orange-600 shadow-sm' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'}`}
+            className={`flex-auto py-2.5 px-1.5 sm:px-4 rounded-lg font-bold text-xs min-[400px]:text-sm whitespace-nowrap transition-all flex items-center justify-center gap-1 sm:gap-2 ${activeTab === 'inbox' ? 'bg-white text-orange-600 shadow-sm' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'}`}
           >
             📥 Inbox 
             {inboxItemsCount > 0 && (
-              <span className={`px-2 py-0.5 rounded-full text-[10px] ${activeTab === 'inbox' ? 'bg-orange-100 text-orange-700' : 'bg-slate-300 text-slate-600'}`}>
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] ${activeTab === 'inbox' ? 'bg-orange-100 text-orange-700' : 'bg-slate-300 text-slate-600'}`}>
                 {inboxItemsCount}
               </span>
             )}
@@ -517,11 +601,11 @@ export default function Dashboard() {
           
           <button 
             onClick={() => { setActiveTab('shopping'); setSelectedItemIds(new Set()); }}
-            className={`flex-1 py-2.5 px-4 rounded-lg font-bold text-sm whitespace-nowrap transition-all flex items-center justify-center gap-2 ${activeTab === 'shopping' ? 'bg-white text-red-600 shadow-sm' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'}`}
+            className={`flex-auto py-2.5 px-1.5 sm:px-4 rounded-lg font-bold text-xs min-[400px]:text-sm whitespace-nowrap transition-all flex items-center justify-center gap-1 sm:gap-2 ${activeTab === 'shopping' ? 'bg-white text-red-600 shadow-sm' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'}`}
           >
             🛒 Einkauf
             {shoppingItemsCount > 0 && (
-              <span className={`px-2 py-0.5 rounded-full text-[10px] ${activeTab === 'shopping' ? 'bg-red-100 text-red-700' : 'bg-slate-300 text-slate-600'}`}>
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] ${activeTab === 'shopping' ? 'bg-red-100 text-red-700' : 'bg-slate-300 text-slate-600'}`}>
                 {shoppingItemsCount}
               </span>
             )}
@@ -547,10 +631,18 @@ export default function Dashboard() {
         {/* 📋 EINKAUFSLISTE TEILEN */}
         {activeTab === 'shopping' && shoppingItemsCount > 0 && (
           <button
-            onClick={handleCopyShoppingList}
+            onClick={handleShareShoppingList}
             className="w-full mb-6 bg-white border border-slate-200 hover:border-orange-300 text-slate-700 font-bold py-3 rounded-xl shadow-sm transition flex items-center justify-center gap-2"
           >
             📤 Ganze Liste teilen <span className="text-xs font-normal text-slate-400">(Bring!, WhatsApp …)</span>
+          </button>
+        )}
+        {activeTab === 'shopping' && (
+          <button
+            onClick={() => setShowQuick(true)}
+            className="w-full mb-6 -mt-3 bg-white border border-dashed border-slate-300 hover:border-orange-400 text-slate-600 font-bold py-3 rounded-xl transition"
+          >
+            + Etwas notieren
           </button>
         )}
 
@@ -574,8 +666,8 @@ export default function Dashboard() {
         {/* SUCHE & FILTER */}
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 mb-6">
           <input 
-            type="text" 
-            placeholder={activeTab === 'inbox' ? "🔍 Suchen in der Inbox..." : "🔍 Suchen nach Werkzeug, Tag oder EAN..."}
+            type="search" 
+            placeholder={activeTab === 'inbox' ? "🔍 In der Inbox suchen" : "🔍 Name, Tag, Ort oder EAN"}
             value={searchTerm} 
             onChange={(e) => setSearchTerm(e.target.value)} 
             className="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder-slate-400 outline-none focus:ring-2 focus:ring-orange-500 mb-3" 
@@ -623,7 +715,7 @@ export default function Dashboard() {
                 
                 <div className="w-full flex justify-between items-center bg-slate-50/50 hover:bg-slate-100 transition border-b border-slate-100">
                   <button onClick={() => toggleGroup(groupName)} className="flex-1 flex items-center gap-3 p-4 text-left">
-                    <span className="text-slate-400 font-mono text-xl leading-none w-4">{expandedGroups[groupName] ? '−' : '+'}</span>
+                    <span className="text-slate-400 font-mono text-xl leading-none w-4">{isSearching || !collapsedGroups[groupName] ? '−' : '+'}</span>
                     <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2 flex-wrap">
                       {groupBy === 'category' && (
                         <span className="text-xl mr-1">{categories.find(c => c.name === groupName)?.icon || '🏷️'}</span>
@@ -650,14 +742,18 @@ export default function Dashboard() {
                   )}
                 </div>
                 
-                {expandedGroups[groupName] && (
+                {(isSearching || !collapsedGroups[groupName]) && (
                   <div className="divide-y divide-slate-100">
                     {itemsInGroup.map(item => {
                       const isSelected = selectedItemIds.has(item.id);
-                      const ItemWrapper = isSelectionMode ? 'div' : Link;
+                      const href = activeTab === 'inbox' || item.shoppingOnly ? `/item/${item.id}/edit` : `/item/${item.id}`;
+                      // Im Einkaufs-Tab enthält die Zeile selbst einen Shop-Link, und Links dürfen nicht verschachtelt sein.
+                      const ItemWrapper = isSelectionMode || activeTab === 'shopping' ? 'div' : Link;
                       const wrapperProps = isSelectionMode 
                         ? { onClick: (e: any) => toggleItemSelection(item.id, e), className: `cursor-pointer block p-3 sm:p-4 transition group ${isSelected ? 'bg-orange-50' : 'hover:bg-slate-50'}` }
-                        : { href: activeTab === 'inbox' ? `/item/${item.id}/edit` : `/item/${item.id}`, className: "block p-3 sm:p-4 hover:bg-orange-50 transition group" };
+                        : activeTab === 'shopping'
+                        ? { role: 'link', tabIndex: 0, onClick: () => router.push(href), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' && e.target === e.currentTarget) router.push(href); }, className: "cursor-pointer block p-3 sm:p-4 hover:bg-orange-50 transition group" }
+                        : { href, className: "block p-3 sm:p-4 hover:bg-orange-50 transition group" };
 
                       return (
                         <ItemWrapper key={item.id} {...wrapperProps as any}>
@@ -682,12 +778,12 @@ export default function Dashboard() {
                             </div>
 
                             <div className="flex-1 min-w-0">
-                              <h3 className={`font-bold truncate transition flex items-center gap-2 ${isSelected ? 'text-orange-900' : 'text-slate-900 group-hover:text-orange-700'}`}>
+                              <h3 className={`font-bold leading-snug line-clamp-2 break-words transition ${isSelected ? 'text-orange-900' : 'text-slate-900 group-hover:text-orange-700'}`}>
                                 {item.name || 'Unbenanntes Item'}
-                                {isLowStock(item) && (
-                                  <span className="text-[9px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-bold border border-red-200 shrink-0">⚠️ Nachschub</span>
-                                )}
                               </h3>
+                              {isLowStock(item) && activeTab !== 'shopping' && (
+                                <span className="inline-block mt-1 text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-bold border border-red-200">⚠️ Nachschub</span>
+                              )}
 
                               {/* 🏷️ Tags als antippbare Filter-Chips */}
                               {item.tags && item.tags.length > 0 && (
@@ -716,15 +812,10 @@ export default function Dashboard() {
                                 <button
                                   type="button"
                                   onClick={(e) => { e.preventDefault(); e.stopPropagation(); router.push(`/locations/${item.locationId}`); }}
-                                  className="inline-flex items-center gap-1 mt-1 text-[10px] font-bold text-orange-600 bg-orange-50 px-2 py-0.5 rounded border border-orange-100 hover:bg-orange-100 hover:border-orange-300 transition"
+                                  className="block max-w-full text-left mt-1 text-[10px] font-bold text-orange-600 bg-orange-50 px-2 py-0.5 rounded border border-orange-100 hover:bg-orange-100 hover:border-orange-300 transition"
                                   title="Lagerort öffnen"
                                 >
                                   📍 {item.subPath}
-                                  {locations.find(l => l.id === item.locationId)?.code && (
-                                    <span className="text-[9px] font-mono text-orange-400 opacity-80">
-                                      [{locations.find(l => l.id === item.locationId)?.code}]
-                                    </span>
-                                  )}
                                 </button>
                               )}
 
@@ -744,7 +835,15 @@ export default function Dashboard() {
                             <div className="text-right shrink-0 flex flex-col items-end gap-2">
                               
                               {/* 🛒 Einkaufslisten Herz */}
-                              {!isSelectionMode && (
+                              {!isSelectionMode && activeTab === 'shopping' && (
+                                <button
+                                  onClick={(e) => markBought(item, e)}
+                                  className="bg-green-600 hover:bg-green-700 text-white text-xs font-bold px-3 py-2 rounded-lg shadow-sm transition"
+                                >
+                                  ✓ Gekauft
+                                </button>
+                              )}
+                              {!isSelectionMode && activeTab !== 'shopping' && (
                                 <button 
                                   onClick={(e) => toggleShoppingListStatus(item.id, item.onShoppingList, e)}
                                   className="text-lg hover:scale-110 transition p-1"
@@ -754,7 +853,7 @@ export default function Dashboard() {
                                 </button>
                               )}
 
-                              {getStockMode(item) === 'level' ? (
+                              {item.shoppingOnly ? null : getStockMode(item) === 'level' ? (
                                 <button
                                   onClick={(e) => !isSelectionMode && cycleStockLevel(item.id, e)}
                                   className={`font-bold px-2.5 py-1 rounded-md border text-xs transition ${STOCK_LEVELS[getStockLevel(item)].badge} ${!isSelectionMode ? 'hover:scale-105 cursor-pointer' : ''}`}
@@ -819,6 +918,34 @@ export default function Dashboard() {
           )}
         </div>
       </main>
+
+      {!isSelectionMode && (
+        <button
+          onClick={() => setShowQuick(true)}
+          aria-label="Zuruf: tippen oder sprechen"
+          className="fixed bottom-5 right-4 z-40 w-14 h-14 rounded-full bg-orange-600 hover:bg-orange-700 text-white text-2xl shadow-xl active:scale-95 transition"
+        >
+          🎤
+        </button>
+      )}
+
+      {notice && (
+        <div role="status" className="fixed bottom-5 left-4 right-20 sm:right-auto z-40 bg-slate-900 text-white text-sm font-bold rounded-xl shadow-xl px-4 py-3 flex items-center justify-between gap-4">
+          <span className="min-w-0 line-clamp-2">{notice.text}</span>
+          {notice.undo && (
+            <button onClick={() => { notice.undo!(); setNotice(null); }} className="text-orange-400 shrink-0 py-1">Rückgängig</button>
+          )}
+        </div>
+      )}
+
+      {showQuick && (
+        <QuickCommand
+          items={items}
+          onApply={applyQuickChanges}
+          onSearch={(q) => { setActiveTab('inventory'); setSelectedFilterTags([]); setSearchTerm(q); window.scrollTo(0, 0); }}
+          onClose={() => setShowQuick(false)}
+        />
+      )}
 
       {/* FLOATING ACTION BAR FÜR MASSENMUTATION */}
       {isSelectionMode && selectedItemIds.size > 0 && (

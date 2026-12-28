@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { db } from '../../lib/firebase';
 import { collection, getDocs, query, orderBy, updateDoc, doc } from 'firebase/firestore';
 import Link from 'next/link';
+import { isOverdue } from '../../lib/loans';
 import { useWorkspace } from '../../context/WorkspaceContext'; // <--- NEU: Wächter importiert
 
 export default function LoansOverview() {
@@ -48,7 +49,8 @@ export default function LoansOverview() {
     }
   };
 
-  const displayedLoans = loans.filter(l => l.status === filter);
+  // Überfälliges zuerst
+  const displayedLoans = loans.filter(l => l.status === filter).sort((a, b) => Number(isOverdue(b)) - Number(isOverdue(a)));
 
   if (!workspaceId) return <div className="min-h-screen bg-slate-50 p-8 text-center text-slate-500">Lade Verleih-Center...</div>;
 
@@ -67,13 +69,13 @@ export default function LoansOverview() {
           <div className="flex border-b border-slate-200">
             <button 
               onClick={() => setFilter('active')} 
-              className={`flex-1 py-4 text-sm font-bold uppercase tracking-wider transition ${filter === 'active' ? 'bg-orange-50 text-orange-700 border-b-2 border-orange-600' : 'text-slate-500 hover:bg-slate-50'}`}
+              className={`flex-1 py-4 text-sm font-bold transition ${filter === 'active' ? 'bg-orange-50 text-orange-700 border-b-2 border-orange-600' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               Aktuell verliehen
             </button>
             <button 
               onClick={() => setFilter('returned')} 
-              className={`flex-1 py-4 text-sm font-bold uppercase tracking-wider transition ${filter === 'returned' ? 'bg-slate-100 text-slate-800 border-b-2 border-slate-400' : 'text-slate-500 hover:bg-slate-50'}`}
+              className={`flex-1 py-4 text-sm font-bold transition ${filter === 'returned' ? 'bg-slate-100 text-slate-800 border-b-2 border-slate-400' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               Historie
             </button>
@@ -103,6 +105,7 @@ export default function LoansOverview() {
                         {loan.expectedReturnDate && loan.status === 'active' && ` • Erwartet: ${new Date(loan.expectedReturnDate).toLocaleDateString('de-CH')}`}
                         {loan.returnedDate && ` • Zurück: ${new Date(loan.returnedDate).toLocaleDateString('de-CH')}`}
                       </p>
+                      {isOverdue(loan) && <p className="inline-block mt-2 text-xs font-bold text-red-700 bg-red-50 border border-red-200 px-2 py-1 rounded">Überfällig</p>}
                     </div>
 
                     {loan.status === 'active' && (

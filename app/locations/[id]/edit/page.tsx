@@ -4,6 +4,7 @@ import { useState, useEffect, use } from 'react';
 import { db, storage } from '../../../../lib/firebase';
 import { doc, getDoc, getDocs, collection, updateDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { compressImage } from '../../../../lib/image';
 import { useRouter } from 'next/navigation';
 import { useWorkspace } from '../../../../context/WorkspaceContext';
 
@@ -84,7 +85,7 @@ export default function EditLocation({ params }: { params: Promise<{ id: string 
 
       if (imageFile) {
         const imageRef = ref(storage, `workspaces/${workspaceId}/locations/${Date.now()}_${imageFile.name}`);
-        await uploadBytes(imageRef, imageFile);
+        await uploadBytes(imageRef, await compressImage(imageFile));
         finalImageUrl = await getDownloadURL(imageRef);
       }
 
@@ -96,7 +97,7 @@ export default function EditLocation({ params }: { params: Promise<{ id: string 
         imageUrl: finalImageUrl
       });
 
-      router.push('/locations');
+      router.push(`/locations/${id}`);
 
     } catch (error) {
       console.error("Fehler: ", error);
@@ -113,7 +114,7 @@ export default function EditLocation({ params }: { params: Promise<{ id: string 
       <div className="max-w-xl mx-auto bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
         <div className="flex justify-between items-center mb-6">
           <h1 className="text-2xl font-bold text-slate-800">Lagerort bearbeiten</h1>
-          <button onClick={() => router.push('/locations')} className="w-10 h-10 flex items-center justify-center bg-slate-100 text-slate-500 rounded-full hover:bg-slate-200 transition text-lg">
+          <button onClick={() => router.push(`/locations/${id}`)} className="w-10 h-10 flex items-center justify-center bg-slate-100 text-slate-500 rounded-full hover:bg-slate-200 transition text-lg">
             ✖️
           </button>
         </div>
@@ -170,13 +171,11 @@ export default function EditLocation({ params }: { params: Promise<{ id: string 
           </div>
 
           <div className="border-t border-slate-100 pt-6 mt-2">
-            <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Neues Foto aufnehmen (Optional)</label>
-            <input 
-              type="file" 
-              accept="image/*"
-              onChange={handleImageChange}
-              className="block w-full text-sm text-slate-500 file:mr-4 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-orange-50 file:text-orange-700 hover:file:bg-orange-100 cursor-pointer"
-            />
+            <span className="block text-xs font-bold text-slate-500 uppercase mb-2">Neues Foto aufnehmen (Optional)</span>
+            <div className="flex gap-2">
+              <label className="flex-1 bg-white border border-slate-300 text-slate-700 text-xs font-bold py-3 rounded-xl text-center cursor-pointer">📷 Kamera<input type="file" accept="image/*" capture="environment" onChange={handleImageChange} className="hidden" /></label>
+              <label className="flex-1 bg-white border border-slate-300 text-slate-700 text-xs font-bold py-3 rounded-xl text-center cursor-pointer">🖼️ Galerie<input type="file" accept="image/*" onChange={handleImageChange} className="hidden" /></label>
+            </div>
           </div>
 
           {(previewUrl || existingImageUrl) && (

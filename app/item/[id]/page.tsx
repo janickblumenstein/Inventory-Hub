@@ -11,6 +11,10 @@ import { getStockMode, getStockLevel, updateForLevel, updateForQuantity, type St
 import { isOverdue } from '../../../lib/loans';
 import { resolveCategories } from '../../../lib/categories';
 import { shareText } from '../../../lib/share';
+import LocationTrail from '../../../components/LocationTrail';
+import { loadPlaces, loadRootMap } from '../../../lib/placeStore';
+import { rememberItem } from '../../../lib/recent';
+import type { Place, RootMap } from '../../../lib/places';
 import { LevelButtons } from '../../../components/ItemFields';
 
 // 🛒 DAS SHOP-LEXIKON FÜR DIE SCHNELLSUCHE
@@ -30,6 +34,8 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
 
   const [item, setItem] = useState<any>(null);
   const [location, setLocation] = useState<any>(null);
+  const [places, setPlaces] = useState<Place[]>([]);
+  const [rootMap, setRootMap] = useState<RootMap>({});
   
   const [activeLoans, setActiveLoans] = useState<any[]>([]);
   const [showLoanForm, setShowLoanForm] = useState(false);
@@ -62,12 +68,14 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
       if (itemSnap.exists()) {
         const itemData = itemSnap.data();
         setItem({ id: itemSnap.id, ...itemData });
+        rememberItem(itemSnap.id);
 
         // Lagerort laden
         if (itemData.locationId) {
-          const locRef = doc(db, 'workspaces', workspaceId!, 'locations', itemData.locationId);
-          const locSnap = await getDoc(locRef);
-          if (locSnap.exists()) setLocation({ id: locSnap.id, ...locSnap.data() });
+          const [allPlaces, map] = await Promise.all([loadPlaces(workspaceId!), loadRootMap(workspaceId!)]);
+          setPlaces(allPlaces);
+          setRootMap(map);
+          setLocation(allPlaces.find(p => p.id === itemData.locationId) || null);
         }
       }
 
@@ -566,18 +574,10 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
 
             <div className="border-t border-slate-100 pt-6 mt-8">
               <h3 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-2">Lagerort</h3>
-              {location ? (
-                <Link
-                  href={`/locations/${location.id}`}
-                  className="inline-flex items-center gap-2 text-lg font-medium text-slate-800 mb-4 hover:text-orange-700 transition group"
-                >
-                  📍 <span className="underline decoration-dotted underline-offset-4">{location.name}</span>
-                  <span className="text-sm text-orange-600 opacity-70 group-hover:opacity-100 transition">→ öffnen</span>
-                </Link>
-              ) : (
-                <p className="text-lg font-medium text-slate-800 mb-4">📍 Nicht zugewiesen</p>
-              )}
-              
+              {location
+                ? <LocationTrail places={places} rootMap={rootMap} locationId={location.id} />
+                : <p className="text-lg font-medium text-slate-800 mb-4">📍 Nicht zugewiesen</p>}
+
               {location && location.imageUrl && (
                 <div className="relative inline-block border-2 border-slate-200 rounded-lg overflow-hidden shadow-sm w-full">
                   <img

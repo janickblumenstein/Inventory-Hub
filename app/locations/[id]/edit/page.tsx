@@ -4,6 +4,7 @@ import { useState, useEffect, use } from 'react';
 import { db, storage } from '../../../../lib/firebase';
 import { doc, getDoc, getDocs, collection, updateDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { NOT_PLACED } from '../../../../lib/places';
 import { compressImage } from '../../../../lib/image';
 import { useRouter } from 'next/navigation';
 import { useWorkspace } from '../../../../context/WorkspaceContext';
@@ -16,6 +17,7 @@ export default function EditLocation({ params }: { params: Promise<{ id: string 
 
   const [name, setName] = useState('');
   const [parentId, setParentId] = useState('');
+  const [originalParentId, setOriginalParentId] = useState('');
   const [code, setCode] = useState('');
   const [existingImageUrl, setExistingImageUrl] = useState('');
 
@@ -39,6 +41,7 @@ export default function EditLocation({ params }: { params: Promise<{ id: string 
           const data = locSnap.data();
           setName(data.name || '');
           setParentId(data.parentId || '');
+          setOriginalParentId(data.parentId || '');
           setCode(data.code || '');
           setExistingImageUrl(data.imageUrl || '');
         } else {
@@ -93,6 +96,7 @@ export default function EditLocation({ params }: { params: Promise<{ id: string 
       await updateDoc(locRef, {
         name,
         parentId: parentId || null,
+        ...(parentId !== originalParentId ? NOT_PLACED : {}),
         code,
         imageUrl: finalImageUrl
       });

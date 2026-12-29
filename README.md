@@ -45,6 +45,13 @@ In Vercel unter *Settings → Environment Variables* eintragen und neu deployen:
 | `AI_ACCESS_CODE` | frei gewählter Code, der danach in der App unter *Einstellungen → Bilderkennung* eingetragen wird |
 | `GEMINI_MODEL` | optional, Standard `gemini-3.8-flash` |
 
+## Mit Claude sprechen
+
+`/api/claude` ist ein MCP-Server, über den die Claude-App das Inventar lesen und
+ergänzen kann. Eingerichtet wird er in der App unter *Einstellungen → Mit Claude
+sprechen*; in der Datenbank liegt nur der Hash des Schlüssels. Die Werkzeuge
+stehen in `lib/connector/server.ts`.
+
 ## Lokal gegen Testdaten entwickeln
 
 Mit laufenden Firebase-Emulatoren (Firestore auf 8080, Storage auf 9199):

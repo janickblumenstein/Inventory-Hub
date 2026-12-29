@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { db } from '../../lib/firebase';
 import { collection, doc, getDoc, getDocs, query, setDoc, where, writeBatch } from 'firebase/firestore';
 import Link from 'next/link';
+import ClaudeConnection from '../../components/ClaudeConnection';
 import { checkAi, getAiCode, setAiCode } from '../../lib/ai';
 import { DEFAULT_CATEGORIES, resolveCategories, type CategoryConfig } from '../../lib/categories';
 import { useWorkspace } from '../../context/WorkspaceContext';
@@ -401,6 +402,8 @@ export default function SettingsPage() {
             {isSearchingPrinter ? '🔎 Suche…' : '🔎 Drucker suchen'}
           </button>
         </div>
+
+        {workspaceId && <ClaudeConnection workspaceId={workspaceId} />}
 
         {/* ✨ BILDERKENNUNG */}
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 mb-8">

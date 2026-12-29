@@ -577,6 +577,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
               {location
                 ? <LocationTrail places={places} rootMap={rootMap} locationId={location.id} />
                 : <p className="text-lg font-medium text-slate-800 mb-4">📍 Nicht zugewiesen</p>}
+              {item.spotNote && <p className="text-sm text-slate-700 mb-3"><b>Stelle:</b> {item.spotNote}</p>}
 
               {location && location.imageUrl && (
                 <div className="relative inline-block border-2 border-slate-200 rounded-lg overflow-hidden shadow-sm w-full">

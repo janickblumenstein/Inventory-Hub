@@ -24,6 +24,7 @@ export default function EditItem({ params }: { params: Promise<{ id: string }> }
   const [name, setName] = useState('');
   const [ean, setEan] = useState('');
   const [locationId, setLocationId] = useState('');
+  const [spotNote, setSpotNote] = useState('');
   const [tagX, setTagX] = useState<number | null>(null);
   const [tagY, setTagY] = useState<number | null>(null);
   const [imageUrl, setImageUrl] = useState('');
@@ -63,6 +64,7 @@ export default function EditItem({ params }: { params: Promise<{ id: string }> }
       setName(data.name || '');
       setEan(data.ean || '');
       setLocationId(data.locationId || '');
+      setSpotNote(data.spotNote || '');
       setTagX(data.tagX ?? null);
       setTagY(data.tagY ?? null);
       setImageUrl(data.imageUrl || '');
@@ -137,6 +139,7 @@ export default function EditItem({ params }: { params: Promise<{ id: string }> }
         tags,
         ...stockToFields(stock, onShoppingList),
         locationId,
+        spotNote: spotNote.trim(),
         tagX,
         tagY,
         attributes,
@@ -207,7 +210,14 @@ export default function EditItem({ params }: { params: Promise<{ id: string }> }
             <input type="text" value={name} onChange={(e) => setName(e.target.value)} className={FIELD + ' font-bold text-lg'} />
           </label>
 
-          <LocationSelect locations={locations} value={locationId} onChange={(v) => { setLocationId(v); setTagX(null); setTagY(null); }} />
+          <LocationSelect locations={locations} value={locationId} onChange={(v) => { setLocationId(v); setSpotNote(''); setTagX(null); setTagY(null); }} />
+
+          {locationId && (
+            <label className="block">
+              <span className={LABEL}>Stelle (optional)</span>
+              <input type="text" value={spotNote} onChange={(e) => setSpotNote(e.target.value)} placeholder="z.B. oben links, 2. Fach" className={FIELD} />
+            </label>
+          )}
 
           {selectedLoc?.imageUrl && (
             <div>

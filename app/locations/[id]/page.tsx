@@ -363,6 +363,7 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
                             <div className="min-w-0">
                               <p className="font-bold text-slate-800 break-words group-hover:text-orange-700 transition">{item.name}</p>
                               {item.category && <p className="text-[10px] text-slate-500 uppercase tracking-wider mt-0.5">{item.category}</p>}
+                              {item.spotNote && <p className="text-xs text-slate-600 mt-0.5">{item.spotNote}</p>}
                             </div>
                           </div>
                           {getStockMode(item) === 'level' ? (

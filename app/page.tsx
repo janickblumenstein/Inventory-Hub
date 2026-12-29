@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useMemo } from 'react';
 import { db } from '../lib/firebase';
-import { collection, getDocs, orderBy, query, writeBatch, doc, getDoc, updateDoc, addDoc, setDoc, deleteDoc } from 'firebase/firestore';
+import { collection, getDocs, orderBy, query, where, writeBatch, doc, getDoc, updateDoc, addDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import QRCode from 'react-qr-code';
@@ -12,9 +12,19 @@ import { getStockMode, getStockLevel, nextStockLevel, isLowStock, isListedInInve
 import { resolveCategories } from '../lib/categories';
 import { itemSearchText, matchesQuery } from '../lib/search';
 import { shareText } from '../lib/share';
+import { childrenOf, pathTo, type Place, type RootMap } from '../lib/places';
+import { loadRootMap } from '../lib/placeStore';
+import { recentItems } from '../lib/recent';
+import { PlacePreview } from '../components/PlaceMap';
 import QuickCommand, { type QuickChange } from '../components/QuickCommand';
 
 const VIEW_KEY = 'shedsync_dashboard_view';
+const MAX_TAG_CHIPS = 8;
+// Bis zu so vielen Items ist die ganze Liste übersichtlicher als zugeklappte Gruppen.
+const SHOW_ALL_UP_TO = 12;
+
+type QuickFilter = 'low' | 'lent' | 'noLocation' | 'recent';
+type Group = { key: string; title: string; icon?: string; placeId?: string; items: any[]; groups: Group[]; all: any[] };
 
 // Such-URLs der Standard-Shops (für den Schnell-Link in der Einkaufsliste)
 const SHOP_SEARCH_URLS: Record<string, string> = {
@@ -51,7 +61,12 @@ export default function Dashboard() {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedFilterTags, setSelectedFilterTags] = useState<string[]>([]);
   const [groupBy, setGroupBy] = useState<'location' | 'category' | 'none'>('location');
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const [quickFilter, setQuickFilter] = useState<QuickFilter | null>(null);
+  const [showAllTags, setShowAllTags] = useState(false);
+  const [lentIds, setLentIds] = useState<Set<string>>(new Set());
+  const [recentIds, setRecentIds] = useState<string[]>([]);
+  const [rootMap, setRootMap] = useState<RootMap>({});
   const scrollRef = useRef(0);
   const viewRestored = useRef(false);
 
@@ -84,6 +99,11 @@ export default function Dashboard() {
         setCustomShops(settingsData.customShops || []);
       }
       setCategories(resolveCategories(settingsSnap.data()?.categories));
+
+      const loanSnap = await getDocs(query(collection(workspaceRef, 'loans'), where('status', '==', 'active')));
+      setLentIds(new Set(loanSnap.docs.map(d => d.data().itemId)));
+      setRecentIds(recentItems());
+      setRootMap(await loadRootMap(workspaceId));
 
       const itemsQuery = query(collection(workspaceRef, 'items'), orderBy('createdAt', 'desc'));
       const itemsSnap = await getDocs(itemsQuery);
@@ -123,7 +143,8 @@ export default function Dashboard() {
       if (view.searchTerm) setSearchTerm(view.searchTerm);
       if (view.selectedFilterTags) setSelectedFilterTags(view.selectedFilterTags);
       if (view.groupBy) setGroupBy(view.groupBy);
-      if (view.collapsedGroups) setCollapsedGroups(view.collapsedGroups);
+      if (view.openGroups) setOpenGroups(view.openGroups);
+      if (view.quickFilter) setQuickFilter(view.quickFilter);
       scrollRef.current = view.scroll || 0;
     } catch { /* ohne gemerkten Stand weiter */ }
   }, []);
@@ -136,14 +157,14 @@ export default function Dashboard() {
     }
     const save = () => {
       try {
-        sessionStorage.setItem(VIEW_KEY, JSON.stringify({ activeTab, searchTerm, selectedFilterTags, groupBy, collapsedGroups, scroll: scrollRef.current }));
+        sessionStorage.setItem(VIEW_KEY, JSON.stringify({ activeTab, searchTerm, selectedFilterTags, groupBy, openGroups, quickFilter, scroll: scrollRef.current }));
       } catch { /* privater Modus */ }
     };
     const onScroll = () => { scrollRef.current = window.scrollY; };
     save();
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => { window.removeEventListener('scroll', onScroll); save(); };
-  }, [loading, activeTab, searchTerm, selectedFilterTags, groupBy, collapsedGroups]);
+  }, [loading, activeTab, searchTerm, selectedFilterTags, groupBy, openGroups, quickFilter]);
 
   useEffect(() => {
     if (!notice) return;
@@ -161,8 +182,8 @@ export default function Dashboard() {
     if (activeTab === 'inbox') return items.filter(isInbox);
     if (activeTab === 'shopping') return items.filter(i => i.onShoppingList === true);
     // Wer sucht, will auch finden, was noch nicht einsortiert ist.
-    return items.filter(i => isListedInInventory(i) && (isSearching || !isInbox(i)));
-  }, [items, activeTab, isSearching]);
+    return items.filter(i => isListedInInventory(i) && (isSearching || quickFilter !== null || !isInbox(i)));
+  }, [items, activeTab, isSearching, quickFilter]);
 
   const availableTags = useMemo(() => {
     const counts = new Map<string, number>();
@@ -184,58 +205,61 @@ export default function Dashboard() {
     setSelectedFilterTags(prev => prev.includes(tag) ? prev.filter(t => t !== tag) : [...prev, tag]);
   };
 
-  const toggleGroup = (groupName: string) => {
-    setCollapsedGroups(prev => ({ ...prev, [groupName]: !prev[groupName] }));
-  };
-
-  const getRootLocationName = (locId: string, allLocs: any[]): string => {
-    const loc = allLocs.find(l => l.id === locId);
-    if (!loc) return 'Ohne Lagerort';
-    if (!loc.parentId) return loc.name;
-    return getRootLocationName(loc.parentId, allLocs);
-  };
-
-  const getSubPath = (locId: string, allLocs: any[]): string => {
-    const loc = allLocs.find(l => l.id === locId);
-    if (!loc || !loc.parentId) return '';
-    const buildPath = (currentLoc: any): string => {
-      if (!currentLoc.parentId) return '';
-      const parent = allLocs.find(l => l.id === currentLoc.parentId);
-      const parentStr = parent ? buildPath(parent) : '';
-      return parentStr ? `${parentStr} > ${currentLoc.name}` : currentLoc.name;
-    };
-    return buildPath(loc);
-  };
+  const pathName = (locId: string) => pathTo(locations as Place[], locId).map(p => p.name).join(' › ');
 
   const filteredItems = useMemo(() => {
     return currentTabItems.filter(item => {
       if (scannedLocationFilter && item.locationId !== scannedLocationFilter) return false;
-      const path = `${getRootLocationName(item.locationId, locations)} ${getSubPath(item.locationId, locations)}`;
-      const matchesSearch = !isSearching || matchesQuery(itemSearchText(item, item.locationId ? path : ''), searchTerm);
+      const matchesSearch = !isSearching || matchesQuery(itemSearchText(item, pathName(item.locationId)), searchTerm);
       const matchesChips = selectedFilterTags.length === 0 || 
         selectedFilterTags.every(filterTag => item.tags?.includes(filterTag));
-      return matchesSearch && matchesChips;
+      const matchesQuick = activeTab !== 'inventory' || !quickFilter
+        || (quickFilter === 'low' && isLowStock(item))
+        || (quickFilter === 'lent' && lentIds.has(item.id))
+        || (quickFilter === 'noLocation' && !locations.some(l => l.id === item.locationId))
+        || (quickFilter === 'recent' && recentIds.includes(item.id));
+      return matchesSearch && matchesChips && matchesQuick;
     });
-  }, [currentTabItems, searchTerm, isSearching, selectedFilterTags, scannedLocationFilter, locations]);
+  }, [activeTab, quickFilter, lentIds, recentIds, currentTabItems, searchTerm, isSearching, selectedFilterTags, scannedLocationFilter, locations]);
 
-  const groupedItems = useMemo(() => {
-    if (groupBy === 'none') return { 'Alle Items': filteredItems };
-    const groups: Record<string, any[]> = {};
-    filteredItems.forEach(item => {
-      let key = 'Unbekannt';
-      if (item.shoppingOnly) {
-        key = 'Weitere Einkäufe';
-      } else if (groupBy === 'location') {
-        key = getRootLocationName(item.locationId, locations);
-        item.subPath = getSubPath(item.locationId, locations); 
-      } else if (groupBy === 'category') {
-        key = item.category || 'Allgemein (Ohne Typ)';
-      }
-      if (!groups[key]) groups[key] = [];
-      groups[key].push(item);
-    });
-    return Object.keys(groups).sort().reduce((acc, key) => { acc[key] = groups[key]; return acc; }, {} as Record<string, any[]>);
-  }, [filteredItems, groupBy, locations]);
+  // Suchtreffer und Zuletzt-Liste stehen flach, alles andere als Baum.
+  const isFlat = isSearching || (activeTab === 'inventory' && quickFilter === 'recent');
+  const flatItems = useMemo(() => {
+    if (!isFlat) return [];
+    if (!isSearching) return [...filteredItems].sort((a, b) => recentIds.indexOf(a.id) - recentIds.indexOf(b.id));
+    const inName = (i: any) => Number(matchesQuery(i.name || '', searchTerm));
+    return [...filteredItems].sort((a, b) => inName(b) - inName(a));
+  }, [isFlat, isSearching, filteredItems, recentIds, searchTerm]);
+  const foundPlaces = isSearching && activeTab === 'inventory' ? locations.filter(l => matchesQuery(`${l.name} ${l.code || ''}`, searchTerm)).slice(0, 5) : [];
+
+  const groups = useMemo((): Group[] => {
+    const make = (key: string, title: string, own: any[], inner: Group[] = [], extra: Partial<Group> = {}): Group =>
+      ({ key, title, items: own, groups: inner, all: [...own, ...inner.flatMap(g => g.all)], ...extra });
+    const extras = filteredItems.filter(i => i.shoppingOnly);
+    const normal = filteredItems.filter(i => !i.shoppingOnly);
+    const result: Group[] = [];
+    if (groupBy === 'category') {
+      const names = Array.from(new Set(normal.map(i => i.category || ''))).sort((a, b) => a.localeCompare(b, 'de'));
+      names.forEach(n => result.push(make(`c:${n}`, n || 'Noch ohne Typ', normal.filter(i => (i.category || '') === n), [], { icon: categories.find(c => c.name === n)?.icon || '🏷️' })));
+    } else {
+      const byPlace = new Map<string, any[]>();
+      const lost: any[] = [];
+      normal.forEach(i => {
+        if (pathTo(locations as Place[], i.locationId).length === 0) lost.push(i);
+        else byPlace.set(i.locationId, [...(byPlace.get(i.locationId) || []), i]);
+      });
+      const walk = (parentId: string | null): Group[] => childrenOf(locations as Place[], parentId)
+        .map(p => make(`l:${p.id}`, p.name, byPlace.get(p.id) || [], walk(p.id), { placeId: p.id }))
+        .filter(g => g.all.length > 0);
+      result.push(...walk(null));
+      if (lost.length > 0) result.push(make('none', 'Ohne Lagerort', lost));
+    }
+    if (extras.length > 0) result.push(make('extras', 'Weitere Einkäufe', extras));
+    return result;
+  }, [filteredItems, groupBy, locations, categories]);
+
+  const openByDefault = activeTab !== 'inventory' || filteredItems.length <= SHOW_ALL_UP_TO || selectedFilterTags.length > 0 || quickFilter !== null;
+  const isOpen = (g: Group) => openGroups[g.key] ?? openByDefault;
 
   const toggleItemSelection = (id: string, e: React.MouseEvent) => {
     e.preventDefault();
@@ -393,7 +417,7 @@ export default function Dashboard() {
 
   // Notierte Einkäufe ohne Inventar-Item verschwinden nach dem Kauf ganz.
   const removeShoppingEntry = async (item: any): Promise<boolean> => {
-    const { id, subPath: _subPath, ...data } = item;
+    const { id, ...data } = item;
     const itemRef = doc(db, 'workspaces', workspaceId!, 'items', id);
     setItems(prev => prev.filter(i => i.id !== id));
     try {
@@ -487,6 +511,199 @@ export default function Dashboard() {
     if (item) await saveItemUpdate(item, { onShoppingList: !currentState });
   };
 
+  // Wo liegt das Item? Punkt im Foto des Orts, sonst der Ort auf der Karte darüber.
+  const spotOf = (item: any) => {
+    const place = locations.find(l => l.id === item.locationId) as Place | undefined;
+    if (!place) return null;
+    if (place.imageUrl && item.tagX != null) return { source: place, surface: 'image' as const, highlight: { x: item.tagX, y: item.tagY } };
+    const parent: RootMap = locations.find(l => l.id === place.parentId) || rootMap;
+    if (parent.imageUrl && place.mapX != null) return { source: parent, surface: 'image' as const, highlight: { x: place.mapX, y: place.mapY! } };
+    if (parent.hasPlan && place.planRect) return { source: parent, surface: 'plan' as const, places: childrenOf(locations as Place[], place.parentId || null), highlight: { id: place.id } };
+    return null;
+  };
+
+  const renderItem = (item: any, showPath = false, spot: ReturnType<typeof spotOf> = null) => {
+    const isSelected = selectedItemIds.has(item.id);
+    const href = activeTab === 'inbox' || item.shoppingOnly ? `/item/${item.id}/edit` : `/item/${item.id}`;
+    // Im Einkaufs-Tab enthält die Zeile selbst einen Shop-Link, und Links dürfen nicht verschachtelt sein.
+    const ItemWrapper = isSelectionMode || activeTab === 'shopping' ? 'div' : Link;
+    const wrapperProps = isSelectionMode 
+      ? { onClick: (e: any) => toggleItemSelection(item.id, e), className: `cursor-pointer block px-3 py-2 sm:px-4 transition group ${isSelected ? 'bg-orange-50' : 'hover:bg-slate-50'}` }
+      : activeTab === 'shopping'
+      ? { role: 'link', tabIndex: 0, onClick: () => router.push(href), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' && e.target === e.currentTarget) router.push(href); }, className: "cursor-pointer block px-3 py-2 sm:px-4 hover:bg-orange-50 transition group" }
+      : { href, className: "block px-3 py-2 sm:px-4 hover:bg-orange-50 transition group" };
+
+    return (
+      <ItemWrapper key={item.id} {...wrapperProps as any}>
+        <div className="flex items-center gap-3">
+          
+          {isSelectionMode && (
+            <div className="shrink-0 flex items-center justify-center">
+              <div className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-colors ${isSelected ? 'bg-orange-600 border-orange-600' : 'border-slate-300 bg-white'}`}>
+                {isSelected && <span className="text-white text-[10px] font-bold">✓</span>}
+              </div>
+            </div>
+          )}
+
+          {/* ITEM BILD (Neu, aus der Inbox übernommen) */}
+          <div className="w-10 h-10 bg-slate-50 border border-slate-200 rounded-lg shrink-0 overflow-hidden flex items-center justify-center p-1 relative">
+            {activeTab === 'inbox' && <div className="absolute top-1 left-1 w-2 h-2 bg-red-500 rounded-full animate-pulse z-10"></div>}
+            {item.imageUrl ? (
+              <img src={item.imageUrl} alt={item.name} className="w-full h-full object-contain mix-blend-multiply" />
+            ) : (
+              <span className="opacity-40">{activeTab === 'inbox' ? '📸' : '📦'}</span>
+            )}
+          </div>
+
+          <div className="flex-1 min-w-0">
+            <h3 className={`font-bold leading-snug line-clamp-2 break-words transition ${isSelected ? 'text-orange-900' : 'text-slate-900 group-hover:text-orange-700'}`}>
+              {item.name || 'Unbenanntes Item'}
+            </h3>
+            {/* 🏷️ Tags als antippbare Filter-Chips */}
+            {item.tags && item.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1 mt-1 h-[20px] overflow-hidden">
+                {item.tags.slice(0, 4).map((tag: string) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleFilterTag(tag); }}
+                    className={`text-[10px] font-bold px-1.5 h-[20px] rounded border transition ${
+                      selectedFilterTags.includes(tag)
+                        ? 'bg-orange-100 text-orange-800 border-orange-300'
+                        : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                    }`}
+                    title={`Nach "${tag}" filtern`}
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+            )}
+            
+            {showPath && item.locationId && (
+              <button
+                type="button"
+                onClick={(e) => { e.preventDefault(); e.stopPropagation(); router.push(`/locations/${item.locationId}`); }}
+                className="block max-w-full text-left mt-1 text-xs text-orange-700 font-medium hover:underline"
+              >
+                📍 {pathName(item.locationId)}
+              </button>
+            )}
+          </div>
+
+          {/* STATUS & MENGE */}
+          <div className="text-right shrink-0 flex flex-col items-end gap-1">
+            
+            {/* 🛒 Einkaufslisten Herz */}
+            {!isSelectionMode && activeTab === 'shopping' && (
+              <button
+                onClick={(e) => markBought(item, e)}
+                className="bg-green-600 hover:bg-green-700 text-white text-xs font-bold px-3 py-2 rounded-lg shadow-sm transition"
+              >
+                ✓ Gekauft
+              </button>
+            )}
+            {!isSelectionMode && activeTab !== 'shopping' && (
+              <button 
+                onClick={(e) => toggleShoppingListStatus(item.id, item.onShoppingList, e)}
+                className="text-base leading-none hover:scale-110 transition py-1.5 px-2 -mr-1"
+                title={item.onShoppingList ? 'Von Einkaufsliste entfernen' : 'Auf Einkaufsliste setzen'}
+              >
+                {item.onShoppingList ? '❤️' : '🤍'}
+              </button>
+            )}
+
+            {item.shoppingOnly ? null : getStockMode(item) === 'level' ? (
+              <button
+                onClick={(e) => !isSelectionMode && cycleStockLevel(item.id, e)}
+                className={`font-bold px-2.5 py-1 rounded-md border text-xs transition ${STOCK_LEVELS[getStockLevel(item)].badge} ${!isSelectionMode ? 'hover:scale-105 cursor-pointer' : ''}`}
+                title="Antippen zum Weiterschalten (Voll → Ausreichend → Knapp → Leer)"
+              >
+                {STOCK_LEVELS[getStockLevel(item)].emoji} {STOCK_LEVELS[getStockLevel(item)].label}
+              </button>
+            ) : getStockMode(item) === 'none' ? (
+              <span className="text-base opacity-40" title="Ohne Bestandsführung">🧰</span>
+            ) : activeTab === 'shopping' && !isSelectionMode ? (
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={(e) => changeItemQuantity(item.id, -1, e)}
+                  className="w-8 h-8 flex items-center justify-center bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md text-slate-600 font-bold transition"
+                  title="Menge verringern"
+                >−</button>
+                <span className="font-bold px-2 py-1 rounded-md border bg-slate-100 text-slate-800 border-slate-200 min-w-[42px] text-center">
+                  {item.quantity}x
+                </span>
+                <button
+                  onClick={(e) => changeItemQuantity(item.id, 1, e)}
+                  className="w-8 h-8 flex items-center justify-center bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md text-slate-600 font-bold transition"
+                  title="Menge erhöhen"
+                >+</button>
+              </div>
+            ) : (
+              <span title={isLowStock(item) ? 'Unter dem Mindestbestand' : undefined} className={`text-sm font-bold px-2 py-0.5 rounded-md border transition ${isLowStock(item) ? 'bg-red-100 border-red-300 text-red-800' : isSelected ? 'bg-orange-200 border-orange-300 text-orange-900' : 'bg-slate-100 text-slate-800 border-slate-200'}`}>
+                {item.quantity}x
+              </span>
+            )}
+
+            {activeTab === 'shopping' && !isSelectionMode && (
+              <a
+                href={getShopUrl(item)}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-1 rounded hover:bg-blue-100 transition"
+              >
+                🔍 {item.productUrl ? 'Zum Produkt' : 'Im Shop suchen'}
+              </a>
+            )}
+
+            {activeTab === 'inbox' && !isSelectionMode && (
+              <span className="text-[10px] bg-orange-100 text-orange-700 px-2 py-1 rounded font-bold">✏️ Einsortieren</span>
+            )}
+          </div>
+          
+        </div>
+        {spot && (
+          <div className="mt-2 ml-[52px]">
+            <PlacePreview {...spot} byHeight className="h-32 w-fit rounded-lg border border-slate-200" />
+          </div>
+        )}
+      </ItemWrapper>
+    );
+  };
+
+  const renderGroup = (group: Group, depth = 0): React.ReactNode => {
+    const open = isOpen(group);
+    const allSelected = group.all.length > 0 && group.all.every(i => selectedItemIds.has(i.id));
+    const lowCount = group.all.filter(isLowStock).length;
+    return (
+      <div key={group.key} className={depth === 0 ? 'bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden' : 'border-t border-slate-100'}>
+        <div className={`flex items-center ${depth === 0 ? '' : 'bg-slate-50'}`} style={{ paddingLeft: Math.min(depth, 4) * 14 }}>
+          <button type="button" aria-expanded={open} onClick={() => setOpenGroups(prev => ({ ...prev, [group.key]: !open }))} className="flex-1 min-w-0 flex items-center gap-2 px-3 py-3 text-left">
+            <span className={`text-slate-400 text-xs transition-transform ${open ? 'rotate-90' : ''}`}>▶</span>
+            {group.icon && <span>{group.icon}</span>}
+            <h2 className={`font-bold text-slate-800 min-w-0 break-words ${depth === 0 ? '' : 'text-sm'}`}>{group.title}</h2>
+            {lowCount > 0 && activeTab === 'inventory' && <span className="text-xs font-bold text-red-700 shrink-0" title="Nachschub nötig">⚠️ {lowCount}</span>}
+            <span className="ml-auto text-sm text-slate-500 shrink-0">{group.all.length}</span>
+          </button>
+          {isSelectionMode ? (
+            <button type="button" onClick={(e) => toggleGroupSelection(group.all, e)} className={`text-xs font-bold px-3 py-1.5 mr-3 rounded-md border shrink-0 ${allSelected ? 'bg-orange-600 text-white border-orange-600' : 'bg-white text-slate-700 border-slate-300'}`}>
+              {allSelected ? '✓ Alle' : 'Alle'}
+            </button>
+          ) : group.placeId && (
+            <Link href={`/locations/${group.placeId}`} aria-label={`${group.title} öffnen`} className="px-4 py-3 text-orange-600 font-bold shrink-0">→</Link>
+          )}
+        </div>
+        {open && (
+          <>
+            {group.items.length > 0 && <div className="divide-y divide-slate-100 border-t border-slate-100" style={{ paddingLeft: Math.min(depth, 4) * 14 }}>{group.items.map(i => renderItem(i))}</div>}
+            {group.groups.map(g => renderGroup(g, depth + 1))}
+          </>
+        )}
+      </div>
+    );
+  };
+
   // ==========================================
   // RENDER: DER LOGIN-SCREEN
   // ==========================================
@@ -576,10 +793,10 @@ export default function Dashboard() {
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto p-4 md:p-8 mt-4 relative">
+      <main className="max-w-5xl mx-auto p-4 md:p-8 relative">
         
         {/* 🔥 NEU: DIE TABS (Inventar, Inbox, Shopping) */}
-        <div className="flex gap-1 sm:gap-2 p-1 bg-slate-200/50 rounded-xl mb-6">
+        <div className="flex gap-1 sm:gap-2 p-1 bg-slate-200/50 rounded-xl mb-4">
           <button 
             onClick={() => { setActiveTab('inventory'); setSelectedItemIds(new Set()); }}
             className={`flex-auto py-2.5 px-1.5 sm:px-4 rounded-lg font-bold text-xs min-[400px]:text-sm whitespace-nowrap transition-all ${activeTab === 'inventory' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700 hover:bg-slate-200/50'}`}
@@ -613,17 +830,17 @@ export default function Dashboard() {
         </div>
 
         {/* ⚠️ NACHSCHUB-WARNUNG (Mindestbestand unterschritten) */}
-        {activeTab === 'inventory' && lowStockItems.length > 0 && (
-          <div className="bg-red-50 border border-red-200 text-red-900 p-4 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-6 shadow-sm">
-            <span className="text-sm font-bold">
-              ⚠️ {lowStockItems.length} {lowStockItems.length === 1 ? 'Item ist' : 'Items sind'} unter dem Mindestbestand:
+        {activeTab === 'inventory' && !isSearching && lowStockItems.length > 0 && (
+          <div className="bg-red-50 border border-red-200 text-red-900 px-3 py-2 rounded-xl flex justify-between items-center gap-3 mb-4 shadow-sm">
+            <span className="text-sm font-bold min-w-0 line-clamp-2">
+              ⚠️ {lowStockItems.length} knapp:
               <span className="font-normal"> {lowStockItems.slice(0, 3).map(i => i.name).join(', ')}{lowStockItems.length > 3 ? ' …' : ''}</span>
             </span>
             <button
               onClick={handleAddLowStockToShopping}
-              className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg text-xs font-bold shadow-sm transition whitespace-nowrap"
+              className="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-lg text-xs font-bold shadow-sm transition whitespace-nowrap shrink-0"
             >
-              🛒 Auf Einkaufsliste
+              🛒 Auf die Liste
             </button>
           </div>
         )}
@@ -664,7 +881,7 @@ export default function Dashboard() {
         )}
 
         {/* SUCHE & FILTER */}
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 mb-6">
+        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-3 mb-4">
           <input 
             type="search" 
             placeholder={activeTab === 'inbox' ? "🔍 In der Inbox suchen" : "🔍 Name, Tag, Ort oder EAN"}
@@ -673,9 +890,25 @@ export default function Dashboard() {
             className="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder-slate-400 outline-none focus:ring-2 focus:ring-orange-500 mb-3" 
           />
           
+          {activeTab === 'inventory' && (
+            <div className="grid grid-cols-4 gap-1.5 mb-3">
+              {([['low', '⚠️', 'Knapp'], ['lent', '🤝', 'Verliehen'], ['noLocation', '❔', 'Ohne Ort'], ['recent', '🕘', 'Zuletzt']] as [QuickFilter, string, string][]).map(([key, icon, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={quickFilter === key}
+                  onClick={() => setQuickFilter(quickFilter === key ? null : key)}
+                  className={`min-w-0 py-1.5 rounded-lg border text-[11px] font-bold ${quickFilter === key ? 'bg-slate-900 border-slate-900 text-white' : 'bg-white border-slate-200 text-slate-600'}`}
+                >
+                  <span className="block text-base leading-tight">{icon}</span>{label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {availableTags.length > 0 && (
-            <div className="flex overflow-x-auto gap-2 pb-3 scrollbar-hide">
-              {availableTags.map(tag => {
+            <div className={`flex gap-2 pb-3 ${showAllTags ? 'flex-wrap' : 'overflow-x-auto'}`}>
+              {(showAllTags ? availableTags : availableTags.slice(0, Math.max(MAX_TAG_CHIPS, selectedFilterTags.length))).map(tag => {
                 const isSelected = selectedFilterTags.includes(tag);
                 return (
                   <button 
@@ -691,10 +924,15 @@ export default function Dashboard() {
                   </button>
                 );
               })}
+              {availableTags.length > MAX_TAG_CHIPS && (
+                <button type="button" onClick={() => setShowAllTags(!showAllTags)} className="whitespace-nowrap px-3 py-1.5 text-xs font-bold text-orange-700">
+                  {showAllTags ? 'weniger' : `+ ${availableTags.length - MAX_TAG_CHIPS} Tags`}
+                </button>
+              )}
             </div>
           )}
           
-          <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+          <div className={`${isFlat ? 'hidden' : 'flex'} items-center justify-between pt-3 border-t border-slate-100`}>
             <span className="text-sm font-medium text-slate-500">Ansicht:</span>
             <div className="flex bg-slate-100 p-1 rounded-lg">
               <button onClick={() => setGroupBy('location')} className={`px-3 py-1.5 text-xs font-bold rounded-md transition ${groupBy === 'location' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>📍 Ort</button>
@@ -703,220 +941,35 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* DIE LISTEN ANSICHT (Funktioniert für alle Tabs!) */}
-        <div className="space-y-6">
-          {Object.entries(groupedItems).map(([groupName, itemsInGroup]) => {
-            const groupItemIds = itemsInGroup.map(i => i.id);
-            const selectedInGroupCount = groupItemIds.filter(id => selectedItemIds.has(id)).length;
-            const allSelected = selectedInGroupCount === itemsInGroup.length && itemsInGroup.length > 0;
+        {foundPlaces.length > 0 && (
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 divide-y divide-slate-100 mb-4">
+            {foundPlaces.map(l => (
+              <Link key={l.id} href={`/locations/${l.id}`} className="flex items-center gap-3 px-3 py-3">
+                <span>🗄️</span>
+                <span className="min-w-0">
+                  <span className="block font-bold text-slate-900 break-words">{l.name}</span>
+                  {l.parentId && <span className="block text-xs text-slate-500">{pathName(l.parentId)}</span>}
+                </span>
+                <span className="ml-auto text-orange-600 font-bold">→</span>
+              </Link>
+            ))}
+          </div>
+        )}
 
-            return (
-              <div key={groupName} className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-                
-                <div className="w-full flex justify-between items-center bg-slate-50/50 hover:bg-slate-100 transition border-b border-slate-100">
-                  <button onClick={() => toggleGroup(groupName)} className="flex-1 flex items-center gap-3 p-4 text-left">
-                    <span className="text-slate-400 font-mono text-xl leading-none w-4">{isSearching || !collapsedGroups[groupName] ? '−' : '+'}</span>
-                    <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2 flex-wrap">
-                      {groupBy === 'category' && (
-                        <span className="text-xl mr-1">{categories.find(c => c.name === groupName)?.icon || '🏷️'}</span>
-                      )}
-                      {groupName}
-                      {groupBy === 'location' && locations.find(l => l.name === groupName)?.code && (
-                        <span className="text-xs font-mono text-slate-400 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                          {locations.find(l => l.name === groupName)?.code}
-                        </span>
-                      )}
-                      <span className="text-xs font-normal text-slate-500 bg-white px-2 py-0.5 rounded-full border border-slate-200 ml-1">{itemsInGroup.length}</span>
-                    </h2>
-                  </button>
+        {isFlat && flatItems.length > 0 && (
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 divide-y divide-slate-100 overflow-hidden">
+            {flatItems.map((i, index) => renderItem(i, true, isSearching && !isSelectionMode && index < 10 ? spotOf(i) : null))}
+          </div>
+        )}
+        {!isFlat && <div className="space-y-3">{groups.map(g => renderGroup(g))}</div>}
 
-                  {isSelectionMode && (
-                    <div className="pr-4">
-                      <button 
-                        onClick={(e) => toggleGroupSelection(itemsInGroup, e)}
-                        className={`text-xs font-bold px-3 py-1.5 rounded-md border transition-colors ${allSelected ? 'bg-orange-600 text-white border-orange-600 shadow-inner' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`}
-                      >
-                        {allSelected ? '✓ Alle abwählen' : 'Alle auswählen'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-                
-                {(isSearching || !collapsedGroups[groupName]) && (
-                  <div className="divide-y divide-slate-100">
-                    {itemsInGroup.map(item => {
-                      const isSelected = selectedItemIds.has(item.id);
-                      const href = activeTab === 'inbox' || item.shoppingOnly ? `/item/${item.id}/edit` : `/item/${item.id}`;
-                      // Im Einkaufs-Tab enthält die Zeile selbst einen Shop-Link, und Links dürfen nicht verschachtelt sein.
-                      const ItemWrapper = isSelectionMode || activeTab === 'shopping' ? 'div' : Link;
-                      const wrapperProps = isSelectionMode 
-                        ? { onClick: (e: any) => toggleItemSelection(item.id, e), className: `cursor-pointer block p-3 sm:p-4 transition group ${isSelected ? 'bg-orange-50' : 'hover:bg-slate-50'}` }
-                        : activeTab === 'shopping'
-                        ? { role: 'link', tabIndex: 0, onClick: () => router.push(href), onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' && e.target === e.currentTarget) router.push(href); }, className: "cursor-pointer block p-3 sm:p-4 hover:bg-orange-50 transition group" }
-                        : { href, className: "block p-3 sm:p-4 hover:bg-orange-50 transition group" };
-
-                      return (
-                        <ItemWrapper key={item.id} {...wrapperProps as any}>
-                          <div className="flex items-center gap-4">
-                            
-                            {isSelectionMode && (
-                              <div className="shrink-0 flex items-center justify-center">
-                                <div className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-colors ${isSelected ? 'bg-orange-600 border-orange-600' : 'border-slate-300 bg-white'}`}>
-                                  {isSelected && <span className="text-white text-[10px] font-bold">✓</span>}
-                                </div>
-                              </div>
-                            )}
-
-                            {/* ITEM BILD (Neu, aus der Inbox übernommen) */}
-                            <div className="w-12 h-12 sm:w-16 sm:h-16 bg-slate-50 border border-slate-200 rounded-lg shrink-0 overflow-hidden flex items-center justify-center p-1 relative">
-                              {activeTab === 'inbox' && <div className="absolute top-1 left-1 w-2 h-2 bg-red-500 rounded-full animate-pulse z-10"></div>}
-                              {item.imageUrl ? (
-                                <img src={item.imageUrl} alt={item.name} className="w-full h-full object-contain mix-blend-multiply" />
-                              ) : (
-                                <span className="opacity-40">{activeTab === 'inbox' ? '📸' : '📦'}</span>
-                              )}
-                            </div>
-
-                            <div className="flex-1 min-w-0">
-                              <h3 className={`font-bold leading-snug line-clamp-2 break-words transition ${isSelected ? 'text-orange-900' : 'text-slate-900 group-hover:text-orange-700'}`}>
-                                {item.name || 'Unbenanntes Item'}
-                              </h3>
-                              {isLowStock(item) && activeTab !== 'shopping' && (
-                                <span className="inline-block mt-1 text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-bold border border-red-200">⚠️ Nachschub</span>
-                              )}
-
-                              {/* 🏷️ Tags als antippbare Filter-Chips */}
-                              {item.tags && item.tags.length > 0 && (
-                                <div className="flex flex-wrap gap-1 mt-1">
-                                  {item.tags.slice(0, 4).map((tag: string) => (
-                                    <button
-                                      key={tag}
-                                      type="button"
-                                      onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleFilterTag(tag); }}
-                                      className={`text-[9px] font-bold px-1.5 py-0.5 rounded border transition ${
-                                        selectedFilterTags.includes(tag)
-                                          ? 'bg-orange-100 text-orange-800 border-orange-300'
-                                          : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
-                                      }`}
-                                      title={`Nach "${tag}" filtern`}
-                                    >
-                                      {tag}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                              
-                              {item.ean && <p className="text-[10px] text-slate-500 font-mono mt-0.5">EAN: {item.ean}</p>}
-
-                              {groupBy === 'location' && item.subPath && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); router.push(`/locations/${item.locationId}`); }}
-                                  className="block max-w-full text-left mt-1 text-[10px] font-bold text-orange-600 bg-orange-50 px-2 py-0.5 rounded border border-orange-100 hover:bg-orange-100 hover:border-orange-300 transition"
-                                  title="Lagerort öffnen"
-                                >
-                                  📍 {item.subPath}
-                                </button>
-                              )}
-
-                              {groupBy !== 'location' && item.locationId && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); router.push(`/locations/${item.locationId}`); }}
-                                  className="block mt-1 text-[10px] text-slate-500 truncate hover:text-orange-600 transition text-left"
-                                  title="Lagerort öffnen"
-                                >
-                                  📍 {getRootLocationName(item.locationId, locations)} {item.subPath && `> ${item.subPath}`}
-                                </button>
-                              )}
-                            </div>
-
-                            {/* STATUS & MENGE */}
-                            <div className="text-right shrink-0 flex flex-col items-end gap-2">
-                              
-                              {/* 🛒 Einkaufslisten Herz */}
-                              {!isSelectionMode && activeTab === 'shopping' && (
-                                <button
-                                  onClick={(e) => markBought(item, e)}
-                                  className="bg-green-600 hover:bg-green-700 text-white text-xs font-bold px-3 py-2 rounded-lg shadow-sm transition"
-                                >
-                                  ✓ Gekauft
-                                </button>
-                              )}
-                              {!isSelectionMode && activeTab !== 'shopping' && (
-                                <button 
-                                  onClick={(e) => toggleShoppingListStatus(item.id, item.onShoppingList, e)}
-                                  className="text-lg hover:scale-110 transition p-1"
-                                  title={item.onShoppingList ? 'Von Einkaufsliste entfernen' : 'Auf Einkaufsliste setzen'}
-                                >
-                                  {item.onShoppingList ? '❤️' : '🤍'}
-                                </button>
-                              )}
-
-                              {item.shoppingOnly ? null : getStockMode(item) === 'level' ? (
-                                <button
-                                  onClick={(e) => !isSelectionMode && cycleStockLevel(item.id, e)}
-                                  className={`font-bold px-2.5 py-1 rounded-md border text-xs transition ${STOCK_LEVELS[getStockLevel(item)].badge} ${!isSelectionMode ? 'hover:scale-105 cursor-pointer' : ''}`}
-                                  title="Antippen zum Weiterschalten (Voll → Ausreichend → Knapp → Leer)"
-                                >
-                                  {STOCK_LEVELS[getStockLevel(item)].emoji} {STOCK_LEVELS[getStockLevel(item)].label}
-                                </button>
-                              ) : getStockMode(item) === 'none' ? (
-                                <span className="text-lg opacity-40" title="Ohne Bestandsführung">🧰</span>
-                              ) : activeTab === 'shopping' && !isSelectionMode ? (
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    onClick={(e) => changeItemQuantity(item.id, -1, e)}
-                                    className="w-8 h-8 flex items-center justify-center bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md text-slate-600 font-bold transition"
-                                    title="Menge verringern"
-                                  >−</button>
-                                  <span className="font-bold px-2 py-1 rounded-md border bg-slate-100 text-slate-800 border-slate-200 min-w-[42px] text-center">
-                                    {item.quantity}x
-                                  </span>
-                                  <button
-                                    onClick={(e) => changeItemQuantity(item.id, 1, e)}
-                                    className="w-8 h-8 flex items-center justify-center bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md text-slate-600 font-bold transition"
-                                    title="Menge erhöhen"
-                                  >+</button>
-                                </div>
-                              ) : (
-                                <span className={`font-bold px-3 py-1 rounded-md border transition ${isSelected ? 'bg-orange-200 border-orange-300 text-orange-900' : 'bg-slate-100 text-slate-800 border-slate-200'}`}>
-                                  {item.quantity}x
-                                </span>
-                              )}
-
-                              {activeTab === 'shopping' && !isSelectionMode && (
-                                <a
-                                  href={getShopUrl(item)}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-1 rounded hover:bg-blue-100 transition"
-                                >
-                                  🔍 {item.productUrl ? 'Zum Produkt' : 'Im Shop suchen'}
-                                </a>
-                              )}
-
-                              {activeTab === 'inbox' && !isSelectionMode && (
-                                <span className="text-[10px] bg-orange-100 text-orange-700 px-2 py-1 rounded font-bold">✏️ Einsortieren</span>
-                              )}
-                            </div>
-                            
-                          </div>
-                        </ItemWrapper>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          {Object.keys(groupedItems).length === 0 && (
-            <div className="text-center py-12 bg-white rounded-xl border border-slate-200 border-dashed">
-              <p className="text-slate-400 font-medium">Keine Items in diesem Tab gefunden.</p>
-            </div>
-          )}
-        </div>
+        {filteredItems.length === 0 && foundPlaces.length === 0 && (
+          <div className="text-center py-12 bg-white rounded-xl border border-slate-200 border-dashed">
+            <p className="text-slate-500 font-medium">
+              {isSearching ? `Nichts gefunden für „${searchTerm.trim()}“.` : activeTab === 'shopping' ? 'Die Einkaufsliste ist leer.' : activeTab === 'inbox' ? 'Alles einsortiert.' : 'Hier ist nichts.'}
+            </p>
+          </div>
+        )}
       </main>
 
       {!isSelectionMode && (
@@ -942,7 +995,7 @@ export default function Dashboard() {
         <QuickCommand
           items={items}
           onApply={applyQuickChanges}
-          onSearch={(q) => { setActiveTab('inventory'); setSelectedFilterTags([]); setSearchTerm(q); window.scrollTo(0, 0); }}
+          onSearch={(q) => { setActiveTab('inventory'); setSelectedFilterTags([]); setQuickFilter(null); setSearchTerm(q); window.scrollTo(0, 0); }}
           onClose={() => setShowQuick(false)}
         />
       )}

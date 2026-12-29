@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { db, storage } from '../../lib/firebase';
-import { collection, addDoc, getDocs, doc, query, orderBy, getDoc, where, writeBatch } from 'firebase/firestore';
+import { collection, getDocs, doc, query, getDoc, where, writeBatch } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -11,12 +11,21 @@ import { useWorkspace } from '../../context/WorkspaceContext';
 import { compressImage } from '../../lib/image';
 import { tryPrintLocationsNative } from '../../lib/brotherPrint';
 import { buildLocationLabelUrl } from '../../lib/labelImage';
+import { aerialUrl, childrenOf, isPlaced, moveToAerial, NOT_PLACED, pathTo, withDescendants, type Aerial, type Place, type RootMap } from '../../lib/places';
+import { createPlace, loadPlaces, loadRootMap, saveRootMap, updatePlace } from '../../lib/placeStore';
+import { matchesQuery } from '../../lib/search';
+import AerialPicker from '../../components/AerialPicker';
+import PlaceMapSection, { MAP_BUTTON } from '../../components/PlaceMapSection';
 
 export default function LocationsManager() {
   const router = useRouter();
   const { workspaceId } = useWorkspace();
   const [printLoc, setPrintLoc] = useState<any>(null); 
-  const [locations, setLocations] = useState<any[]>([]);
+  const [locations, setLocations] = useState<Place[]>([]);
+  const [rootMap, setRootMap] = useState<RootMap>({});
+  const [directCounts, setDirectCounts] = useState<Record<string, number>>({});
+  const [showAerial, setShowAerial] = useState(false);
+  const [filter, setFilter] = useState('');
   const [newName, setNewName] = useState('');
   const [parentLocId, setParentLocId] = useState('');
   
@@ -33,10 +42,16 @@ export default function LocationsManager() {
     if (!workspaceId) return;
     setLoading(true);
     try {
-      const q = query(collection(db, 'workspaces', workspaceId, 'locations'), orderBy('name', 'asc'));
-      const snap = await getDocs(q);
-      const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const [list, map, itemSnap] = await Promise.all([
+        loadPlaces(workspaceId),
+        loadRootMap(workspaceId),
+        getDocs(collection(db, 'workspaces', workspaceId, 'items')),
+      ]);
       setLocations(list);
+      setRootMap(map);
+      const counts: Record<string, number> = {};
+      itemSnap.forEach(d => { const loc = d.data().locationId; if (loc) counts[loc] = (counts[loc] || 0) + 1; });
+      setDirectCounts(counts);
 
       const settingsSnap = await getDoc(doc(db, 'workspaces', workspaceId, 'settings', 'main'));
       if (settingsSnap.exists()) {
@@ -59,7 +74,7 @@ export default function LocationsManager() {
   const getHierarchicalLocations = () => {
     const buildTree = (parentId: string | null, depth: number): any[] => {
       let result: any[] = [];
-      const children = locations.filter(l => (l.parentId || null) === parentId);
+      const children = childrenOf(locations, parentId);
       children.forEach(child => {
         result.push({ ...child, depth });
         result = result.concat(buildTree(child.id, depth + 1));
@@ -69,8 +84,51 @@ export default function LocationsManager() {
     return buildTree(null, 0);
   };
 
-  const generateRandomCode = () => {
-    return 'LOC-' + Math.random().toString(36).substring(2, 6).toUpperCase();
+  // Anzahl Items inklusive aller Unterorte
+  const counts = useMemo(
+    () => Object.fromEntries(locations.map(l => [l.id, withDescendants(locations, l.id).reduce((sum, id) => sum + (directCounts[id] || 0), 0)])),
+    [locations, directCounts]
+  );
+
+  const changeRootMap = async (change: Partial<RootMap>) => {
+    try {
+      await saveRootMap(workspaceId!, change);
+      setRootMap(prev => ({ ...prev, ...change }));
+      return true;
+    } catch {
+      alert('Speichern hat nicht geklappt.');
+      return false;
+    }
+  };
+
+  const moveRootPins = async (position: (p: Place) => Pick<Place, 'mapX' | 'mapY'>) => {
+    const moved = new Map(childrenOf(locations, null).filter(p => isPlaced(p, 'image')).map(p => [p.id, position(p)]));
+    await Promise.all([...moved].map(([id, change]) => updatePlace(workspaceId!, id, change))).catch(() => {});
+    setLocations(prev => prev.map(p => ({ ...p, ...moved.get(p.id) })));
+  };
+
+  const saveAerial = async (aerial: Aerial) => {
+    const previous = rootMap.aerial;
+    if (!await changeRootMap({ aerial, imageUrl: aerialUrl(aerial) })) return false;
+    // Auf einem ganz anderen Bild stimmten die alten Punkte nicht mehr.
+    await moveRootPins(p => previous ? moveToAerial({ mapX: p.mapX!, mapY: p.mapY! }, previous, aerial) : { mapX: null, mapY: null });
+    return true;
+  };
+
+  const handleRootPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const original = e.target.files?.[0];
+    e.target.value = '';
+    if (!original || !workspaceId) return;
+    try {
+      const file = await compressImage(original);
+      const fileRef = ref(storage, `workspaces/${workspaceId}/locations/${Date.now()}_${file.name}`);
+      await uploadBytes(fileRef, file);
+      if (await changeRootMap({ imageUrl: await getDownloadURL(fileRef), aerial: null }) && rootMap.aerial) {
+        await moveRootPins(() => ({ mapX: null, mapY: null }));
+      }
+    } catch {
+      alert('Hochladen hat nicht geklappt.');
+    }
   };
 
   const handleAddLocation = async (e: React.FormEvent) => {
@@ -88,18 +146,15 @@ export default function LocationsManager() {
         imageUrl = await getDownloadURL(fileRef);
       }
 
-      const finalCode = locCode.trim() || generateRandomCode();
-
-      const docRef = await addDoc(collection(db, 'workspaces', workspaceId, 'locations'), {
+      const created = await createPlace(workspaceId, {
         name: newName.trim(),
         parentId: parentLocId || null,
-        code: finalCode,
-        imageUrl: imageUrl,
-        createdAt: new Date().toISOString()
+        imageUrl,
+        ...(locCode.trim() ? { code: locCode.trim() } : {}),
       });
 
       // Direkt in den neuen Ort – dort will man meist gleich Items erfassen.
-      router.push(`/locations/${docRef.id}`);
+      router.push(`/locations/${created.id}`);
     } catch (e) {
       alert("Fehler beim Speichern");
     } finally {
@@ -126,7 +181,7 @@ export default function LocationsManager() {
 
       const ops: ((b: ReturnType<typeof writeBatch>) => void)[] = [
         ...itemSnap.docs.map(d => (b: ReturnType<typeof writeBatch>) => { b.update(d.ref, { locationId: parent?.id || '', tagX: null, tagY: null }); }),
-        ...children.map(c => (b: ReturnType<typeof writeBatch>) => { b.update(doc(db, 'workspaces', workspaceId, 'locations', c.id), { parentId: parent?.id || null }); }),
+        ...children.map(c => (b: ReturnType<typeof writeBatch>) => { b.update(doc(db, 'workspaces', workspaceId, 'locations', c.id), { parentId: parent?.id || null, ...NOT_PLACED }); }),
         b => { b.delete(doc(db, 'workspaces', workspaceId, 'locations', loc.id)); },
       ];
       // Firestore erlaubt höchstens 500 Änderungen pro Paket.
@@ -158,19 +213,43 @@ export default function LocationsManager() {
   if (!workspaceId || loading) return <div className="min-h-screen bg-slate-50 p-8 text-center text-slate-500 font-medium">Lade Struktur...</div>;
 
   const hierarchicalLocs = getHierarchicalLocations();
+  const visibleLocs = filter.trim() ? hierarchicalLocs.filter(l => matchesQuery(`${l.name} ${l.code || ''}`, filter)).map(l => ({ ...l, depth: 0, path: pathTo(locations, l.id).slice(0, -1).map(p => p.name).join(' › ') })) : hierarchicalLocs;
 
   return (
     <>
     <div className="min-h-screen bg-slate-50 p-4 md:p-8 print:hidden">
       <div className="max-w-2xl mx-auto">
-        <div className="flex justify-between items-center mb-8">
+        <div className="flex justify-between items-center mb-4">
           <h1 className="text-2xl font-bold text-slate-800">Lagerorte</h1>
           <Link href="/" className="text-orange-600 font-medium hover:underline">← Dashboard</Link>
         </div>
 
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 mb-8">
-          <h2 className="text-sm font-bold text-slate-400 uppercase tracking-wider mb-4">Ort hinzufügen</h2>
-          <form onSubmit={handleAddLocation} className="space-y-4">
+        <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 mb-6">
+          {!rootMap.imageUrl && !rootMap.hasPlan && (
+            <div className="mb-1">
+              <h2 className="font-bold text-slate-800">Deine Karte</h2>
+              <p className="text-sm text-slate-600 mt-1">Nimm ein Luftbild Deines Grundstücks oder zeichne das Haus aus Rechtecken. Danach tippst Du Dich von Ort zu Ort.</p>
+            </div>
+          )}
+          <PlaceMapSection
+            workspaceId={workspaceId}
+            parentId={null}
+            title="Übersicht"
+            source={rootMap}
+            places={locations}
+            counts={counts}
+            onPlaces={setLocations}
+            onSource={changeRootMap}
+          >
+            <button type="button" onClick={() => setShowAerial(true)} className={MAP_BUTTON}>🛰️ {rootMap.aerial ? 'Luftbild ändern' : 'Luftbild holen'}</button>
+            <label className={MAP_BUTTON}>📷 Eigenes Bild<input type="file" accept="image/*" onChange={handleRootPhoto} className="hidden" /></label>
+          </PlaceMapSection>
+        </div>
+        {showAerial && <AerialPicker initial={rootMap.aerial} onSave={saveAerial} onClose={() => setShowAerial(false)} />}
+
+        <details className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 mb-8" open={locations.length === 0 || undefined}>
+          <summary className="font-bold text-slate-800 cursor-pointer">+ Ort hinzufügen</summary>
+          <form onSubmit={handleAddLocation} className="space-y-4 pt-4">
             
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
@@ -209,17 +288,20 @@ export default function LocationsManager() {
             {imageFile && <p className="text-xs text-slate-600">✓ Foto gewählt</p>}
 
             <button type="submit" disabled={isSaving} className="w-full bg-slate-800 text-white font-bold py-3 rounded-xl hover:bg-slate-900 transition mt-2 shadow-sm disabled:opacity-50">
-              {isSaving ? 'Speichere...' : '+ Ort anlegen'}
+              {isSaving ? 'Speichere...' : 'Ort anlegen'}
             </button>
           </form>
-        </div>
+        </details>
 
         <div className="space-y-3">
           <h2 className="text-sm font-bold text-slate-400 uppercase tracking-wider px-1">Deine Orte</h2>
           {hierarchicalLocs.length === 0 && (
              <p className="text-slate-400 text-sm italic px-1">Noch keine Lagerorte angelegt.</p>
           )}
-          {hierarchicalLocs.map(loc => (
+          {locations.length > 6 && (
+            <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="🔍 Ort suchen" aria-label="Ort suchen" className="w-full p-3 bg-white border border-slate-200 rounded-xl text-slate-900 outline-none focus:border-orange-500" />
+          )}
+          {visibleLocs.map(loc => (
             <div key={loc.id} className="flex items-center bg-white p-3 rounded-xl border border-slate-200 shadow-sm relative overflow-hidden" style={{ marginLeft: `${Math.min(loc.depth, 4) * 14}px` }}>
               
               {loc.depth === 0 && <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-slate-800"></div>}
@@ -231,7 +313,7 @@ export default function LocationsManager() {
 
               <Link href={`/locations/${loc.id}`} className="flex-1 min-w-0 py-1">
                 <p className={`font-bold text-slate-800 break-words leading-snug ${loc.depth === 0 ? 'text-lg' : ''}`}>{loc.name}</p>
-                <span className="text-[11px] text-slate-500 font-mono">{loc.code || 'ohne Code'}</span>
+                <span className="text-xs text-slate-500">{loc.path ? `${loc.path} · ` : ''}{counts[loc.id]} {counts[loc.id] === 1 ? 'Item' : 'Items'}</span>
               </Link>
 
               <div className="flex shrink-0">

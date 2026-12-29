@@ -2,7 +2,7 @@
 
 import { useEffect, useState, use } from 'react';
 import { db, storage } from '../../../lib/firebase';
-import { doc, getDoc, collection, query, where, getDocs, writeBatch, updateDoc, addDoc, getCountFromServer } from 'firebase/firestore';
+import { doc, getDoc, collection, query, where, getDocs, writeBatch, updateDoc, addDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -14,6 +14,10 @@ import { getStockMode, getStockLevel, nextStockLevel, updateForLevel, updateForQ
 import { resolveCategories, type CategoryConfig } from '../../../lib/categories';
 import { compressImage } from '../../../lib/image';
 import { useBackToClose } from '../../../components/useBackToClose';
+import { childrenOf, pathTo, withDescendants, type Place, type RootMap } from '../../../lib/places';
+import { loadPlaces, updatePlace } from '../../../lib/placeStore';
+import BoxSuggestion from '../../../components/BoxSuggestion';
+import PlaceMapSection, { MAP_BUTTON } from '../../../components/PlaceMapSection';
 import PhotoTagging, { type NewLocationItem } from '../../../components/PhotoTagging';
 
 export default function LocationHub({ params }: { params: Promise<{ id: string }> }) {
@@ -23,9 +27,11 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
   const id = resolvedParams.id;
 
   const [location, setLocation] = useState<any>(null);
-  const [parentLocation, setParentLocation] = useState<any>(null);
   const [itemsInLocation, setItemsInLocation] = useState<any[]>([]);
-  const [childLocations, setChildLocations] = useState<{ id: string; name: string; count: number }[]>([]);
+  const [places, setPlaces] = useState<Place[]>([]);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const childLocations = childrenOf(places, id);
+  const parents = pathTo(places, id).slice(0, -1);
   const [isLoading, setIsLoading] = useState(true);
 
   // Set-Generator States
@@ -54,16 +60,7 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
       const locRef = doc(db, 'workspaces', workspaceId, 'locations', id);
       const locSnap = await getDoc(locRef);
       if (locSnap.exists()) {
-        const locData = locSnap.data();
-        setLocation({ id: locSnap.id, ...locData });
-
-        // Eltern-Ort für die Aufwärts-Navigation laden
-        if (locData.parentId) {
-          const parentSnap = await getDoc(doc(db, 'workspaces', workspaceId, 'locations', locData.parentId));
-          setParentLocation(parentSnap.exists() ? { id: parentSnap.id, ...parentSnap.data() } : null);
-        } else {
-          setParentLocation(null);
-        }
+        setLocation({ id: locSnap.id, ...locSnap.data() });
       } else {
         router.push('/locations');
         return;
@@ -83,13 +80,16 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
       const itemsSnap = await getDocs(itemsQ);
       setItemsInLocation(itemsSnap.docs.map(d => ({ id: d.id, ...d.data() })));
 
-      const childSnap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'locations'), where('parentId', '==', id)));
-      const children = await Promise.all(childSnap.docs.map(async d => ({
-        id: d.id,
-        name: d.data().name || 'Ohne Namen',
-        count: (await getCountFromServer(query(collection(db, 'workspaces', workspaceId, 'items'), where('locationId', '==', d.id)))).data().count,
-      })));
-      setChildLocations(children.sort((a, b) => a.name.localeCompare(b.name)));
+      const allPlaces = await loadPlaces(workspaceId);
+      setPlaces(allPlaces);
+      const inside = withDescendants(allPlaces, id).slice(1);
+      const direct: Record<string, number> = {};
+      // Firestore nimmt höchstens 30 Werte pro "in"-Abfrage.
+      for (let i = 0; i < inside.length; i += 30) {
+        const snap = await getDocs(query(collection(db, 'workspaces', workspaceId, 'items'), where('locationId', 'in', inside.slice(i, i + 30))));
+        snap.forEach(d => { const loc = d.data().locationId; direct[loc] = (direct[loc] || 0) + 1; });
+      }
+      setCounts(Object.fromEntries(childrenOf(allPlaces, id).map(c => [c.id, withDescendants(allPlaces, c.id).reduce((sum, p) => sum + (direct[p] || 0), 0)])));
     } catch (error) { 
       console.error(error); 
     } finally { 
@@ -229,6 +229,17 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
     }
   };
 
+  const changeSource = async (change: Partial<RootMap>) => {
+    try {
+      await updatePlace(workspaceId!, id, { ...(change.hasPlan !== undefined ? { hasPlan: change.hasPlan } : {}) });
+      setLocation((prev: any) => ({ ...prev, ...change }));
+      return true;
+    } catch {
+      alert('Speichern hat nicht geklappt.');
+      return false;
+    }
+  };
+
   const createItemsHere = async (newItems: NewLocationItem[]): Promise<boolean> => {
     if (!workspaceId) return false;
     try {
@@ -293,58 +304,46 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
             {/* LINKE SPALTE: Ort & Foto */}
             <div className="md:col-span-1 space-y-4">
               <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-200">
-                {parentLocation && (
-                  <Link href={`/locations/${parentLocation.id}`} className="inline-block text-[11px] font-bold text-slate-400 hover:text-orange-600 transition mb-1">
-                    ↑ {parentLocation.name}
-                  </Link>
+                {parents.length > 0 && (
+                  <p className="text-xs font-bold text-slate-500 mb-1">
+                    {parents.map((p, i) => (
+                      <span key={p.id}>{i > 0 && ' › '}<Link href={`/locations/${p.id}`} className="hover:text-orange-600 py-1 inline-block">{p.name}</Link></span>
+                    ))}
+                  </p>
                 )}
                 <h1 className="text-2xl font-black text-slate-900 mb-1">{location.name}</h1>
                 {location.code && <span className="inline-block bg-slate-100 text-slate-500 text-xs font-mono px-2 py-1 rounded border border-slate-200 mb-4">{location.code}</span>}
                 
-                {location.imageUrl ? (
-                  <div className="relative rounded-xl overflow-hidden border-2 border-slate-200 shadow-inner group">
-                    <img
-                      src={location.imageUrl}
-                      alt={location.name}
-                      onClick={itemsInLocation.length > 0 ? openMarkerStudio : undefined}
-                      className="w-full h-auto block"
-                    />
-
-                    {itemsInLocation.map(item => {
-                      if (item.tagX === null || item.tagX === undefined) return null;
-                      return (
-                        <div 
-                          key={`preview-${item.id}`}
-                          className="absolute w-2 h-2 bg-green-500 rounded-full border border-white shadow-sm transform -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-                          style={{ left: `${item.tagX}%`, top: `${item.tagY}%` }}
-                        />
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="bg-slate-100 h-40 rounded-xl flex items-center justify-center border-2 border-slate-200 border-dashed">
-                    <span className="text-slate-400 text-sm font-medium">Kein Foto vorhanden</span>
-                  </div>
-                )}
-
                 <button
                   onClick={() => setShowPhotoTagging(true)}
-                  className="mt-4 w-full bg-orange-600 text-white font-bold py-3 rounded-xl shadow-md hover:bg-orange-700 transition flex items-center justify-center gap-2"
+                  className="mb-3 w-full bg-orange-600 text-white font-bold py-3 rounded-xl shadow-md hover:bg-orange-700 transition"
                 >
-                  📸 Foto-Tagging
+                  📸 {location.imageUrl ? 'Items im Foto erfassen' : 'Foto machen'}
                 </button>
-                <p className="text-xs text-slate-500 mt-1.5 text-center">Items direkt im Foto antippen oder erkennen lassen</p>
-                {location.imageUrl && itemsInLocation.length > 0 && (
-                  <button onClick={openMarkerStudio} className="mt-3 w-full bg-white border border-slate-300 text-slate-700 text-sm font-bold py-2.5 rounded-xl hover:bg-slate-50 transition">
-                    📍 Positionen setzen
-                  </button>
-                )}
+                <PlaceMapSection
+                  workspaceId={workspaceId}
+                  parentId={id}
+                  title={location.name}
+                  source={{ imageUrl: location.imageUrl, hasPlan: location.hasPlan }}
+                  places={places}
+                  counts={counts}
+                  items={itemsInLocation}
+                  onPlaces={setPlaces}
+                  onSource={changeSource}
+                  onEdited={fetchLocationAndItems}
+                >
+                  {location.imageUrl && itemsInLocation.length > 0 && (
+                    <button type="button" onClick={openMarkerStudio} className={MAP_BUTTON}>📦 Items einzeichnen</button>
+                  )}
+                </PlaceMapSection>
               </div>
             </div>
 
             {/* RECHTE SPALTE: Inventar & Generator */}
             <div className="md:col-span-2 space-y-6">
               
+              <BoxSuggestion workspaceId={workspaceId} location={location} items={itemsInLocation} categories={categories} onMerged={fetchLocationAndItems} />
+
               {/* LISTE DER ITEMS AN DIESEM ORT */}
               <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
                 <div className="bg-slate-50 p-4 border-b border-slate-200 flex justify-between items-center">
@@ -408,7 +407,7 @@ export default function LocationHub({ params }: { params: Promise<{ id: string }
                       <li key={child.id}>
                         <Link href={`/locations/${child.id}`} className="flex items-center justify-between gap-3 p-4 hover:bg-orange-50 transition">
                           <span className="font-bold text-slate-800 min-w-0 break-words">{child.name}</span>
-                          <span className="text-sm text-slate-500 shrink-0">{child.count} {child.count === 1 ? 'Item' : 'Items'} →</span>
+                          <span className="text-sm text-slate-500 shrink-0">{counts[child.id] || 0} {counts[child.id] === 1 ? 'Item' : 'Items'} →</span>
                         </Link>
                       </li>
                     ))}

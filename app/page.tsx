@@ -102,7 +102,6 @@ export default function Dashboard() {
 
       const loanSnap = await getDocs(query(collection(workspaceRef, 'loans'), where('status', '==', 'active')));
       setLentIds(new Set(loanSnap.docs.map(d => d.data().itemId)));
-      setRecentIds(recentItems());
       setRootMap(await loadRootMap(workspaceId));
 
       const itemsQuery = query(collection(workspaceRef, 'items'), orderBy('createdAt', 'desc'));
@@ -113,6 +112,10 @@ export default function Dashboard() {
         return { id: document.id, ...data, locationId: data.locationId || '' } as any;
       });
       setItems(fetchedItems);
+      // Was Claude eben erfasst hat, zuoberst zum Nachprüfen
+      const since = Date.now() - 86400000;
+      const fromClaude = fetchedItems.filter(i => i.via === 'claude' && new Date(i.createdAt).getTime() > since).map(i => i.id);
+      setRecentIds(Array.from(new Set([...fromClaude, ...recentItems()])));
       
     } catch (error) {
       console.error("Fehler beim Laden der Workspace-Daten:", error);
@@ -213,7 +216,7 @@ export default function Dashboard() {
       const matchesSearch = !isSearching || matchesQuery(itemSearchText(item, pathName(item.locationId)), searchTerm);
       const matchesChips = selectedFilterTags.length === 0 || 
         selectedFilterTags.every(filterTag => item.tags?.includes(filterTag));
-      const matchesQuick = activeTab !== 'inventory' || !quickFilter
+      const matchesQuick = activeTab !== 'inventory' || isSearching || !quickFilter
         || (quickFilter === 'low' && isLowStock(item))
         || (quickFilter === 'lent' && lentIds.has(item.id))
         || (quickFilter === 'noLocation' && !locations.some(l => l.id === item.locationId))
@@ -296,7 +299,7 @@ export default function Dashboard() {
           batch.delete(itemRef);
         } else {
           const currentItem = items.find(i => i.id === id);
-          if (bulkAction === 'location') batch.update(itemRef, { locationId: bulkInputValue });
+          if (bulkAction === 'location') batch.update(itemRef, currentItem?.locationId === bulkInputValue ? {} : { locationId: bulkInputValue, tagX: null, tagY: null, spotNote: '' });
           else if (bulkAction === 'category') {
             const cat = categories.find(c => c.id === bulkInputValue);
             if (cat) batch.update(itemRef, { category: cat.name });
@@ -586,7 +589,7 @@ export default function Dashboard() {
                 onClick={(e) => { e.preventDefault(); e.stopPropagation(); router.push(`/locations/${item.locationId}`); }}
                 className="block max-w-full text-left mt-1 text-xs text-orange-700 font-medium hover:underline"
               >
-                📍 {pathName(item.locationId)}
+                📍 {pathName(item.locationId)}{item.spotNote ? `, ${item.spotNote}` : ''}
               </button>
             )}
           </div>
@@ -890,7 +893,7 @@ export default function Dashboard() {
             className="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder-slate-400 outline-none focus:ring-2 focus:ring-orange-500 mb-3" 
           />
           
-          {activeTab === 'inventory' && (
+          {activeTab === 'inventory' && !isSearching && (
             <div className="grid grid-cols-4 gap-1.5 mb-3">
               {([['low', '⚠️', 'Knapp'], ['lent', '🤝', 'Verliehen'], ['noLocation', '❔', 'Ohne Ort'], ['recent', '🕘', 'Zuletzt']] as [QuickFilter, string, string][]).map(([key, icon, label]) => (
                 <button

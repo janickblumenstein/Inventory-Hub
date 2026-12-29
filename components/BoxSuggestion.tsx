@@ -11,7 +11,7 @@ const MIN_ITEMS = 8;
 
 // Nur Einträge ohne Angaben, die beim Zusammenfassen verloren gingen.
 const isSmallStuff = (i: any) =>
-  getStockMode(i) !== 'none' && !i.imageUrl && !i.price && !i.purchaseDate && !i.receiptUrl && !i.ean && !i.productUrl
+  getStockMode(i) !== 'none' && !i.imageUrl && !i.price && !i.purchaseDate && !i.receiptUrl && !i.ean && !i.productUrl && !i.spotNote
   && !i.onShoppingList && i.minQuantity == null && !isLowStock(i)
   && !Object.values(i.attributes || {}).some(Boolean)
   && (getStockMode(i) === 'level' || (Number(i.quantity) || 0) <= 1);

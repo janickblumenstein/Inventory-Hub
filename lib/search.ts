@@ -25,9 +25,9 @@ export function matchesQuery(haystack: string, query: string): boolean {
   return tokenize(query).every((word) => text.includes(word) || singulars(word).some((form) => endsWord(text, form)));
 }
 
-type Searchable = { name?: string; ean?: string; category?: string; tags?: string[]; attributes?: Record<string, string> };
+type Searchable = { name?: string; ean?: string; category?: string; tags?: string[]; spotNote?: string; attributes?: Record<string, string> };
 
 export function itemSearchText(item: Searchable, locationPath = ''): string {
-  return [item.name, item.ean, item.category, ...(item.tags || []), ...Object.values(item.attributes || {}), locationPath]
+  return [item.name, item.ean, item.category, item.spotNote, ...(item.tags || []), ...Object.values(item.attributes || {}), locationPath]
     .filter(Boolean).join(' ');
 }

@@ -147,6 +147,7 @@ test('Oberfläche: anmelden, öffnen, einladen, Schlüssel erstellen, abmelden',
   try {
     await page.goto(`${APP}/settings`);
     const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Mit Google anmelden' }).click()]);
+    await popup.waitForLoadState('load');
     await popup.getByText(ANNA).first().click();
     await page.getByRole('button', { name: 'alt-hq', exact: true }).click();
     await page.getByLabel('Google-Adresse').fill('Dora@Example.com');

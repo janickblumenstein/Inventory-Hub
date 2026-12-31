@@ -28,3 +28,6 @@ jobs:
           npx --yes firebase-tools@14 emulators:exec --project werkstatt-hub "cd tests && npm test"
       - if: always()
         run: cat /tmp/app.log || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: bildschirm, path: tests/*.png, if-no-files-found: ignore }

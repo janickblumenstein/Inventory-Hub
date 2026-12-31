@@ -8,6 +8,7 @@ import { useRouter } from 'next/navigation';
 import QRCode from 'react-qr-code';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { tryPrintNative } from '../lib/brotherPrint';
+import LabelLines from '../components/LabelLines';
 import { getStockMode, getStockLevel, nextStockLevel, isLowStock, isListedInInventory, updateForLevel, updateForQuantity, STOCK_LEVELS } from '../lib/stock';
 import { resolveCategories } from '../lib/categories';
 import { itemSearchText, matchesQuery } from '../lib/search';
@@ -338,7 +339,7 @@ export default function Dashboard() {
     if (selected.length === 0) return;
 
     const handled = await tryPrintNative(
-      selected.map(i => ({ id: i.id, name: i.name, tags: i.tags })),
+      selected.map(i => ({ id: i.id, name: i.name, tags: i.tags, category: i.category, attributes: i.attributes })),
       ownerName,
       brotherPrinter,
       window.location.origin
@@ -1107,10 +1108,7 @@ export default function Dashboard() {
         <div key={it.id} className="flex items-center gap-2 p-1" style={{ breakAfter: 'page', maxWidth: '70mm' }}>
           <QRCode value={`${typeof window !== 'undefined' ? window.location.origin : ''}/item/${it.id}`} size={64} level="M" />
           <div className="text-left min-w-0">
-            <p className="text-sm font-black uppercase tracking-tight text-black leading-tight break-words">{it.name || 'Item'}</p>
-            {it.tags && it.tags.length > 0 && (
-              <p className="text-[9px] text-black mt-0.5">{it.tags.slice(0, 3).join(' · ')}</p>
-            )}
+            <LabelLines item={it} />
           </div>
         </div>
       ))}

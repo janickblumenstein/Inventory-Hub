@@ -1,0 +1,75 @@
+# Google-Anmeldung einschalten
+
+Ohne diese Schritte bleibt alles beim Alten: Der Werkstattname allein öffnet die
+Werkstatt. **Die Reihenfolge ist wichtig.** Die Zugriffsregeln (Schritt 6) kommen
+zuletzt, sonst sperrst Du Dich aus.
+
+## 1. Firebase: Anmeldung einschalten
+
+[Firebase-Konsole](https://console.firebase.google.com/project/werkstatt-hub/authentication) → *Authentication*:
+
+1. *Sign-in method* → **Google** aktivieren. Keine andere Methode aktivieren.
+2. *Settings → Authorized domains* → `shedsync.vercel.app` hinzufügen.
+
+## 2. Firebase: Dienstschlüssel erstellen
+
+*Projekteinstellungen → Dienstkonten → Neuen privaten Schlüssel generieren*. Es
+wird eine JSON-Datei heruntergeladen. Sie öffnet die ganze Datenbank: nicht ins
+GitHub-Projekt legen, niemandem schicken und nach Schritt 3 löschen.
+
+## 3. Vercel: Variablen eintragen
+
+*Settings → Environment Variables*, nur für **Production**:
+
+| Variable | Wert |
+|---|---|
+| `FIREBASE_SERVICE_ACCOUNT` | ganzer Inhalt der JSON-Datei |
+| `SHEDSYNC_OWNERS` | Besitzer der bestehenden Werkstätten, z.B. `meine-werkstatt=ich@gmail.com`, mehrere mit Komma |
+| `NEXT_PUBLIC_LOGIN` | `google`, aber erst nach Schritt 4 |
+
+`SHEDSYNC_OWNERS` verhindert, dass jemand anderes eine bestehende Werkstatt
+übernimmt. Jede Änderung hier wirkt erst nach einem neuen Deploy.
+
+## 4. Android-App neu bauen
+
+1. Firebase-Konsole → *Projekteinstellungen → Meine Apps → App hinzufügen → Android*,
+   Paketname `app.shedsync`.
+2. SHA-1 eintragen. Im Ordner `android/`: `./gradlew signingReport` (Windows:
+   `gradlew signingReport`), den Wert bei *Variant: debug* nehmen. Wird die App auf
+   einem anderen PC gebaut, auch dessen SHA-1 eintragen.
+3. **Danach** `google-services.json` herunterladen und nach `android/app/` legen.
+   Baue die App nicht ohne diese Datei.
+4. `npm install`, `npx cap sync`, in Android Studio ▶ **Run**, auf jedem Handy.
+
+## 5. Anmeldung einschalten und testen
+
+1. `NEXT_PUBLIC_LOGIN` = `google` eintragen und neu deployen.
+2. Anmelden und unter *Neue Werkstatt gründen* den Namen der **bestehenden**
+   Werkstatt eingeben. Alle Daten sind da, Du bist Besitzer.
+3. *Einstellungen → Mitglieder*: die anderen mit ihrer Google-Adresse einladen.
+4. Auf allen Geräten anmelden und Claude eine Frage zum Inventar stellen.
+
+Klappt etwas nicht: `NEXT_PUBLIC_LOGIN` löschen und neu deployen, dann ist alles
+wie vorher.
+
+## 6. Zugriffsregeln scharf stellen
+
+Erst jetzt ist das Inventar geschützt.
+
+1. Bisherige Regeln kopieren und aufbewahren.
+2. *Firestore Database → Regeln*: Inhalt von `firestore.rules` einfügen, veröffentlichen.
+3. *Storage → Regeln*: Inhalt von `storage.rules` einfügen, veröffentlichen. Fragt
+   die Konsole, ob Storage auf Firestore zugreifen darf: zustimmen.
+4. Nochmals prüfen: App öffnen, Foto hochladen, Claude fragen.
+5. Unter *Einstellungen* Mitglieder und Schlüssel durchsehen. Bis hierhin konnte
+   jeder etwas eintragen. Lösche, was Du nicht kennst.
+6. Eigenen KI-Schlüssel erstellen, in Claude eintragen und den bisherigen
+   gemeinsamen Schlüssel löschen.
+
+Schon vorhandene Fotos bleiben über ihren langen, geheimen Link abrufbar.
+
+## Andere KI
+
+Jedes Mitglied erstellt unter *Einstellungen → Mit Claude sprechen* einen eigenen
+Schlüssel. Er passt für KI-Programme, die MCP-Server mit API-Schlüssel (Bearer)
+unterstützen. ChatGPT verlangt stattdessen OAuth, das ist noch nicht eingebaut.

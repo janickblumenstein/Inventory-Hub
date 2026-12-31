@@ -728,7 +728,7 @@ export default function Dashboard() {
           <form onSubmit={(e) => { e.preventDefault(); if(loginInput.trim()) setWorkspaceId(loginInput.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-')); }}>
             <input 
               type="text" 
-              placeholder="Workspace-ID (z.B. janick-hq)" 
+              placeholder="Workspace-ID (z.B. meine-werkstatt)" 
               value={loginInput}
               onChange={(e) => setLoginInput(e.target.value)}
               className="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl text-center text-lg font-bold text-slate-900 outline-none focus:border-orange-500 mb-4"

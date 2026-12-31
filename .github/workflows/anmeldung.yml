@@ -1,0 +1,30 @@
+name: Anmeldung und Zugriffsregeln
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_PUBLIC_FIREBASE_EMULATOR: '1'
+      NEXT_PUBLIC_LOGIN: google
+      SHEDSYNC_OWNERS: alt-hq=anna@example.com
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: npm ci --ignore-scripts
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - run: npm install && npx playwright install --with-deps chromium
+        working-directory: tests
+      - run: |
+          npm start > /tmp/app.log 2>&1 &
+          npx --yes firebase-tools@14 emulators:exec --project werkstatt-hub "cd tests && npm test"
+      - if: always()
+        run: cat /tmp/app.log || true

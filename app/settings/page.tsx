@@ -5,6 +5,7 @@ import { db } from '../../lib/firebase';
 import { collection, doc, getDoc, getDocs, query, setDoc, where, writeBatch } from 'firebase/firestore';
 import Link from 'next/link';
 import ClaudeConnection from '../../components/ClaudeConnection';
+import Members from '../../components/Members';
 import { checkAi, getAiCode, setAiCode } from '../../lib/ai';
 import { DEFAULT_CATEGORIES, resolveCategories, type CategoryConfig } from '../../lib/categories';
 import { useWorkspace } from '../../context/WorkspaceContext';
@@ -403,6 +404,7 @@ export default function SettingsPage() {
           </button>
         </div>
 
+        <Members />
         {workspaceId && <ClaudeConnection workspaceId={workspaceId} />}
 
         {/* ✨ BILDERKENNUNG */}

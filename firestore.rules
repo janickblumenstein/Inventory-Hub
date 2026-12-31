@@ -1,0 +1,54 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Der eigene Server (Claude-Verbindung, Werkstatt gründen)
+    function server() {
+      return request.auth != null && request.auth.token.get('server', false) == true;
+    }
+    // Bestätigte Adresse der angemeldeten Person, sonst leer
+    function mail() {
+      return request.auth != null && request.auth.token.get('email_verified', false) == true
+        ? request.auth.token.get('email', '').lower() : '';
+    }
+    function workspace(id) {
+      return get(/databases/$(database)/documents/workspaces/$(id)).data;
+    }
+    function member(id) {
+      return mail() != '' && mail() in workspace(id).members;
+    }
+    function owner(id) {
+      return mail() != '' && mail() == workspace(id).owner;
+    }
+
+    match /workspaces/{id} {
+      allow read: if server() || (mail() != '' && mail() in resource.data.members);
+      allow create: if server();
+      // Der Besitzer lädt ein und entfernt, sich selbst aber nicht.
+      allow update: if server() || (mail() != '' && mail() == resource.data.owner
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members'])
+        && request.resource.data.members is list
+        && request.resource.data.members.size() <= 50
+        && resource.data.owner in request.resource.data.members);
+
+      match /settings/{name} {
+        allow read: if server() || member(id);
+        allow create, update: if server() || (name != 'claude' && member(id));
+        // Der frühere gemeinsame Schlüssel: nur noch löschbar
+        allow delete: if name == 'claude' && owner(id);
+      }
+
+      match /keys/{hash} {
+        allow read: if server() || member(id);
+        allow create: if member(id)
+          && request.resource.data.keys().hasOnly(['person', 'createdAt'])
+          && request.resource.data.person == mail();
+        allow delete: if member(id) && (resource.data.person == mail() || owner(id));
+      }
+
+      match /{name}/{path=**} {
+        allow read, write: if name in ['items', 'locations', 'loans'] && (server() || member(id));
+      }
+    }
+  }
+}

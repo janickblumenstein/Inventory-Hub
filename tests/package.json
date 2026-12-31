@@ -1,0 +1,11 @@
+{
+  "name": "shedsync-tests",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test --test-concurrency=1 anmeldung.test.js" },
+  "dependencies": {
+    "@firebase/rules-unit-testing": "^5.0.0",
+    "firebase": "^12.11.0",
+    "playwright": "^1.50.0"
+  }
+}

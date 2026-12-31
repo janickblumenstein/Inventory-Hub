@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from 'react';
-import type { CategoryConfig } from '../lib/categories';
+import { attributeOptions, type CategoryConfig } from '../lib/categories';
 import { STOCK_LEVELS, STOCK_LEVEL_ORDER, updateForLevel, updateForQuantity, type StockLevel, type StockMode } from '../lib/stock';
 
 const LABEL = 'block text-[11px] font-bold text-slate-500 uppercase mb-1';
@@ -158,12 +158,56 @@ export function CategoryTags({ categories, categoryId, tags, attributes, onCateg
       {active && active.attributes.length > 0 && (
         <div className="grid grid-cols-2 gap-3">
           {active.attributes.map((attr) => (
-            <label key={attr}>
-              <span className={LABEL}>{attr}</span>
-              <input type="text" value={attributes[attr] || ''} onChange={(e) => onAttributes({ ...attributes, [attr]: e.target.value })} className={INPUT + ' text-sm'} />
-            </label>
+            <AttributeField key={attr} name={attr} value={attributes[attr] || ''} onChange={(v) => onAttributes({ ...attributes, [attr]: v })} />
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+const OTHER = '__other__';
+
+function AttributeField({ name, value, onChange }: { name: string; value: string; onChange: (v: string) => void }) {
+  const [other, setOther] = useState(false);
+  const options = attributeOptions(name);
+  if (!options) {
+    return (
+      <label>
+        <span className={LABEL}>{name}</span>
+        <input type="text" value={value} onChange={(e) => onChange(e.target.value)} className={INPUT + ' text-sm'} />
+      </label>
+    );
+  }
+  // Bereits erfasste Werte ausserhalb der Liste bleiben sichtbar und bearbeitbar.
+  const custom = other || (value !== '' && !options.includes(value));
+  return (
+    <div>
+      <label>
+        <span className={LABEL}>{name}</span>
+        <select
+          value={custom ? OTHER : value}
+          onChange={(e) => {
+            const isOther = e.target.value === OTHER;
+            setOther(isOther);
+            onChange(isOther ? '' : e.target.value);
+          }}
+          className={INPUT + ' text-sm'}
+        >
+          <option value="">– keine Angabe –</option>
+          {options.map((o) => <option key={o} value={o}>{o}</option>)}
+          <option value={OTHER}>Andere …</option>
+        </select>
+      </label>
+      {custom && (
+        <input
+          type="text"
+          aria-label={`${name}: eigener Wert`}
+          placeholder="Eigener Wert"
+          value={value}
+          onChange={(e) => { setOther(true); onChange(e.target.value); }}
+          className={INPUT + ' text-sm mt-2'}
+        />
       )}
     </div>
   );

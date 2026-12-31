@@ -140,8 +140,11 @@ test('KI-Schlüssel: alter gilt weiter, persönlicher endet mit der Mitgliedscha
 
 test('Oberfläche: anmelden, öffnen, einladen, Schlüssel erstellen, abmelden', async () => {
   const browser = await chromium.launch();
+  const page = await browser.newPage();
+  const log = [];
+  page.on('console', (m) => log.push(m.text()));
+  page.on('pageerror', (e) => log.push(String(e)));
   try {
-    const page = await browser.newPage();
     await page.goto(`${APP}/settings`);
     const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Mit Google anmelden' }).click()]);
     await popup.getByText(ANNA).first().click();
@@ -158,6 +161,9 @@ test('Oberfläche: anmelden, öffnen, einladen, Schlüssel erstellen, abmelden',
     await page.goto(`${APP}/settings`);
     await page.getByRole('button', { name: /abmelden/ }).click();
     await page.getByRole('button', { name: 'Mit Google anmelden' }).waitFor();
+  } catch (e) {
+    console.log('Seite:', await page.locator('body').innerText(), '\nKonsole:', log.join('\n'));
+    throw e;
   } finally {
     await browser.close();
   }

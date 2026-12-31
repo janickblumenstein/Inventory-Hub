@@ -32,7 +32,7 @@ before(async () => {
     await setDoc(doc(d, 'workspaces/team'), { owner: ANNA, members: [ANNA, BERT] });
     await setDoc(doc(d, 'workspaces/team/items/i1'), { name: 'Hammer', createdAt: '2026-01-01' });
     await setDoc(doc(d, 'workspaces/team/settings/claude'), { keyHash: 'x' });
-    await setDoc(doc(d, 'workspaces/alt-hq/items/i1'), { name: 'Altbestand-Säge', createdAt: '2026-01-01', quantity: 1, locationId: '' });
+    await setDoc(doc(d, 'workspaces/alt-hq/items/i1'), { name: 'Altbestand-Säge', category: 'Handwerkzeug', createdAt: '2026-01-01', quantity: 1, locationId: '' });
     await setDoc(doc(d, 'workspaces/alt-hq/settings/claude'), { keyHash: hash(oldKey), createdAt: '2026-01-01' });
   });
 });

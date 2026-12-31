@@ -8,12 +8,9 @@
 // - QR mit Ruhezone (weißer Rand) und ganzzahligen Modul-Pixeln -> scannbar.
 // - Am Ende ein harter Schwarz/Weiß-Threshold: Thermodrucker können kein Grau.
 import QRCode from 'qrcode';
+import { labelText, type LabelItem } from './labelText';
 
-export type LabelItem = {
-  id: string;
-  name?: string;
-  tags?: string[];
-};
+export type { LabelItem };
 
 export type LabelLocation = {
   id: string;
@@ -125,6 +122,78 @@ function fitLines(ctx: CanvasRenderingContext2D, lines: Line[], maxTextWidth: nu
     });
 }
 
+// Bricht an Wortgrenzen um, zu lange Wörter mittendrin. ctx.font muss gesetzt sein.
+function wrap(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): { lines: string[]; broken: boolean } {
+  const fits = (t: string) => ctx.measureText(t).width <= maxWidth;
+  const lines: string[] = [];
+  let line = '', broken = false;
+  // Zahl und Einheit bleiben zusammen (geschütztes Leerzeichen)
+  const glued = text.replace(/(\d) (?=(?:mm²?|cm|ml|l|V|A|W)(?![\p{L}\d]))/gu, '$1\u00a0');
+  for (let word of glued.split(/ +/).filter(Boolean)) {
+    if (line && fits(`${line} ${word}`)) { line += ` ${word}`; continue; }
+    if (line) lines.push(line);
+    while (!fits(word) && word.length > 1) {
+      const cut = (k: number) => word.slice(0, k).replace(/-$/, '') + '-';
+      let n = word.length - 1;
+      while (n > 1 && !fits(cut(n))) n--;
+      // Vorhandenen Bindestrich bevorzugen
+      const hyphen = word.lastIndexOf('-', n - 1) + 1;
+      if (hyphen > 1) n = hyphen;
+      lines.push(cut(n));
+      word = word.slice(n);
+      broken = true;
+    }
+    line = word;
+  }
+  if (line) lines.push(line);
+  return { lines, broken };
+}
+
+// Grösster Schriftgrad, bei dem der ganze Text in Breite und Höhe passt.
+// Erst wenn auch der kleinste nicht reicht, wird gekürzt.
+function fitBlock(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxHeight: number, startPx: number, minPx: number, weight: string): FittedLine[] {
+  const setFont = (size: number) => { ctx.font = `${weight} ${size}px Arial, sans-serif`; };
+  const lineHeight = (size: number) => Math.round(size * 1.15);
+  const wholeWords = [true, false]; // lieber kleiner drucken als Wörter trennen
+  for (const strict of wholeWords) {
+    for (let size = startPx; size >= minPx; size -= 1) {
+      setFont(size);
+      const { lines, broken } = wrap(ctx, text, maxWidth);
+      if (lines.length * lineHeight(size) <= maxHeight && !(strict && broken)) {
+        return lines.map((t) => ({ text: t, font: ctx.font, h: lineHeight(size) }));
+      }
+    }
+  }
+  setFont(minPx);
+  const room = Math.max(0, Math.floor(maxHeight / lineHeight(minPx)));
+  const lines = wrap(ctx, text, maxWidth).lines.slice(0, room);
+  if (room > 0) {
+    let last = lines[room - 1];
+    while (last.length > 1 && ctx.measureText(last + '…').width > maxWidth) last = last.slice(0, -1);
+    lines[room - 1] = last + '…';
+  }
+  return lines.map((t) => ({ text: t, font: ctx.font, h: lineHeight(minPx) }));
+}
+
+// Item-Etikett: nutzt die volle Bandhöhe, je nach Text vier bis fünf Zeilen.
+function fitItemLines(ctx: CanvasRenderingContext2D, item: LabelItem, maxWidth: number, maxHeight: number): FittedLine[] {
+  const { size, name, tags } = labelText(item);
+  const height = (lines: FittedLine[]) => lines.reduce((s, l) => s + l.h, 0);
+  const TAG_H = 18;
+  const head = size ? fitBlock(ctx, size.replace(/ /g, '\u00a0'), maxWidth, 60, 52, 16, 'bold') : [];
+  const body = name ? fitBlock(ctx, name, maxWidth, maxHeight - height(head) - (tags.length ? TAG_H : 0), 32, 16, 'bold') : [];
+  // Tags nur ganz und nur, solange noch Platz ist
+  const room = Math.min(2, Math.floor((maxHeight - height(head) - height(body)) / TAG_H));
+  ctx.font = 'normal 16px Arial, sans-serif';
+  let shown: string[] = [];
+  for (const tag of tags) {
+    const next = wrap(ctx, [...shown, tag].join(' · '), maxWidth);
+    if (next.lines.length <= room && !next.broken) shown = [...shown, tag];
+  }
+  const foot = shown.length > 0 ? wrap(ctx, shown.join(' · '), maxWidth).lines.map((t) => ({ text: t, font: ctx.font, h: TAG_H })) : [];
+  return [...head, ...body, ...foot];
+}
+
 // Alles unter dieser Helligkeit wird schwarz, der Rest weiß.
 function applyThreshold(ctx: CanvasRenderingContext2D, width: number, height: number) {
   const imageData = ctx.getImageData(0, 0, width, height);
@@ -138,7 +207,9 @@ function applyThreshold(ctx: CanvasRenderingContext2D, width: number, height: nu
   ctx.putImageData(imageData, 0, 0);
 }
 
-async function renderLabel(qrUrl: string, lines: Line[], maxLengthMm: number, maxTitleLines: 1 | 2 = 2): Promise<string> {
+type FitLines = (ctx: CanvasRenderingContext2D, maxWidth: number, maxHeight: number) => FittedLine[];
+
+async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm: number, maxTitleLines: 1 | 2 = 2): Promise<string> {
   const height = LABEL_HEIGHT;
   const maxWidth = Math.max(mmToPx(Math.max(maxLengthMm, 30)), height + 40);
 
@@ -151,10 +222,12 @@ async function renderLabel(qrUrl: string, lines: Line[], maxLengthMm: number, ma
   const textX = qrX + qrImg.width + 8;
 
   // Phase 1: Zeilen gegen die maximal verfügbare Breite einpassen und messen.
-  let fitted = fitLines(ctx, lines, maxWidth - textX - 6, maxTitleLines);
+  let fitted = typeof lines === 'function'
+    ? lines(ctx, maxWidth - textX - 6, height - 4)
+    : fitLines(ctx, lines, maxWidth - textX - 6, maxTitleLines);
   // Passt es in der Höhe nicht (z.B. 2-zeiliger Titel + viele Infozeilen),
   // den Titel auf eine Zeile reduzieren.
-  if (fitted.reduce((s, l) => s + l.h, 0) > height - 2 && maxTitleLines === 2) {
+  if (typeof lines !== 'function' && fitted.reduce((s, l) => s + l.h, 0) > height - 2 && maxTitleLines === 2) {
     fitted = fitLines(ctx, lines, maxWidth - textX - 6, 1);
   }
   let actualTextWidth = 0;
@@ -191,7 +264,8 @@ async function renderLabel(qrUrl: string, lines: Line[], maxLengthMm: number, ma
   return canvas.toDataURL('image/png').split(',')[1];
 }
 
-// 🏷️ Item-Etikett: QR -> /item/{id}, daneben Name + Tags. Bewusst kompakt –
+// 🏷️ Item-Etikett: QR -> /item/{id}, daneben Grösse, Name und Tags. Bewusst
+// kompakt –
 // ohne Lagerort-Code und ohne Eigentümer (steht alles in der App hinterm QR).
 // withText=false druckt nur den QR-Code (minimales Tape).
 export async function renderLabelToPng(
@@ -201,15 +275,9 @@ export async function renderLabelToPng(
   maxLengthMm: number = DEFAULT_LABEL_LENGTH_MM,
   withText: boolean = true
 ): Promise<string> {
-  const tagLine = (item.tags || []).slice(0, 3).join(' · ');
   return renderLabel(
     buildItemLabelUrl(origin, item.id),
-    withText
-      ? [
-          { text: (item.name || 'Item').toUpperCase(), kind: 'title' },
-          { text: tagLine, kind: 'small' },
-        ]
-      : [],
+    withText ? (ctx, width, height) => fitItemLines(ctx, item, width, height) : [],
     maxLengthMm
   );
 }

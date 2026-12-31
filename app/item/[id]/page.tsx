@@ -7,6 +7,7 @@ import Link from 'next/link';
 import QRCode from 'react-qr-code';
 import { useWorkspace } from '../../../context/WorkspaceContext';
 import { tryPrintNative, tryPrintLoanNative } from '../../../lib/brotherPrint';
+import LabelLines from '../../../components/LabelLines';
 import { getStockMode, getStockLevel, updateForLevel, updateForQuantity, type StockLevel } from '../../../lib/stock';
 import { isOverdue } from '../../../lib/loans';
 import { resolveCategories } from '../../../lib/categories';
@@ -272,7 +273,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
   // Sonst (PC/iPhone-Browser): window.print()-Fallback.
   const handlePrintLabel = async () => {
     const handled = await tryPrintNative(
-      [{ id: item.id, name: item.name, tags: item.tags }],
+      [{ id: item.id, name: item.name, tags: item.tags, category: item.category, attributes: item.attributes }],
       ownerName,
       brotherPrinter,
       window.location.origin
@@ -631,8 +632,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
           <div className="flex items-center gap-2 p-1" style={{ maxWidth: '70mm' }}>
             <QRCode value={window.location.href} size={64} level="M" />
             <div className="text-left min-w-0">
-              <p className="text-sm font-black uppercase tracking-tight text-black leading-tight break-words">{item.name}</p>
-              {item.tags?.length > 0 && <p className="text-[9px] text-black mt-0.5">{item.tags.slice(0, 3).join(' · ')}</p>}
+              <LabelLines item={item} />
             </div>
           </div>
         </div>

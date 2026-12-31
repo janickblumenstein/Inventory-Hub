@@ -18,6 +18,7 @@ So gehst Du vor:
 - Ungefähre Angaben wie "oben links" oder "zweites Fach" gehören ins Feld stelle.
 - Kleinkram und gemischter Inhalt ("in der Kiste sind Pinsel, Rollen und Klebeband") wird EIN Item mit bestand "ohne" und dem Inhalt als Tags.
 - Verbrauchsmaterial wie Schrauben oder Leim bekommt bestand "fuellstand". Gezählt wird nur, wenn sie eine Zahl nennt oder es ein einzelnes Gerät ist.
+- Kategorien haben eigene Felder (im Überblick in Klammern, z.B. Länge und Durchmesser). Genannte Werte gehören in felder, die wichtigste Grösse zusätzlich in den Namen.
 - Masse, Marken und Mengen nie erfinden. Bei Unklarheit, die später stört, stelle höchstens eine kurze Frage.
 - Bestätige kurz, was Du gespeichert hast. Im Sprachmodus ein bis zwei Sätze, keine Listen und keine IDs vorlesen.`;
 
@@ -42,6 +43,7 @@ function describeItem(item: Item, places: Place[], lent: Map<string, string>): s
     item.spotNote ? `Stelle: ${item.spotNote}` : '',
     item.shoppingOnly ? '' : describeStock(item),
     item.category || (item.shoppingOnly ? '' : 'nicht einsortiert'),
+    ...Object.entries(item.attributes || {}).filter(([, value]) => value).map(([field, value]) => `${field}: ${value}`),
     item.tags?.length ? `Tags: ${item.tags.join(', ')}` : '',
     item.onShoppingList ? 'auf der Einkaufsliste' : '',
     lent.has(item.id) ? `verliehen an ${lent.get(item.id)}` : '',
@@ -52,6 +54,29 @@ function findCategory(categories: CategoryConfig[], name?: string) {
   if (!name) return undefined;
   return categories.find((c) => normalize(c.name) === normalize(name));
 }
+
+const FIELDS = z.record(z.string().max(100), z.string().trim().max(120));
+
+// "Länge", "laenge" und "Länge (mm)" meinen dasselbe Feld.
+const fieldKey = (name: string) => normalize(name.replace(/\(.*?\)/g, '')).trim();
+
+// Ordnet genannte Felder denen der Kategorie zu. Leerer Text entfernt den Wert.
+function mergeFields(current: Record<string, string>, wanted: Record<string, string>, category?: CategoryConfig) {
+  const attributes = { ...current };
+  const unknown: string[] = [];
+  const offered = [...new Set([...(category?.attributes || []), ...Object.keys(current)])];
+  for (const [name, value] of Object.entries(wanted)) {
+    const field = offered.find((f) => normalize(f) === normalize(name)) ?? offered.find((f) => fieldKey(f) === fieldKey(name));
+    if (!field) unknown.push(name);
+    else if (value) attributes[field] = value;
+    else delete attributes[field];
+  }
+  return { attributes, unknown };
+}
+
+const fieldHint = (category?: CategoryConfig) => category
+  ? `${category.name} hat ${category.attributes.length > 0 ? `die Felder: ${category.attributes.join(', ')}` : 'keine eigenen Felder'}.`
+  : 'Felder gibt es nur mit Kategorie.';
 
 export function buildServer(store: Store): McpServer {
   const server = new McpServer({ name: 'shedsync', title: 'ShedSync', version: '1.0.0' }, { instructions: INSTRUCTIONS });
@@ -73,7 +98,7 @@ export function buildServer(store: Store): McpServer {
     walk(null, 0);
     return text([
       `Lagerorte:\n${lines.join('\n') || '(noch keine)'}`,
-      `Kategorien: ${categories.map((c) => c.name).join(', ')}`,
+      `Kategorien: ${categories.map((c) => c.name + (c.attributes.length > 0 ? ` (Felder: ${c.attributes.join(', ')})` : '')).join('; ')}`,
       `Insgesamt ${listed.length} Items, ${listed.filter(isLowStock).length} davon knapp, ${items.filter((i) => i.onShoppingList).length} Einträge auf der Einkaufsliste.`,
     ].join('\n\n'));
   });
@@ -125,7 +150,8 @@ export function buildServer(store: Store): McpServer {
         name: z.string().trim().min(1).max(120).describe('kurz und so, wie man danach suchen würde'),
         ort_id: z.string().max(100).optional().describe('ohne Angabe: Lagerort unbekannt'),
         stelle: z.string().trim().max(120).optional().describe('ungefähre Stelle am Ort, z.B. "oben links"'),
-        kategorie: z.string().max(100).optional().describe('exakt eine Kategorie aus dem Überblick; weglassen, wenn unklar'),
+        kategorie: z.string().max(100).optional().describe('exakt eine Kategorie aus dem Überblick, ohne die Felder in Klammern; weglassen, wenn unklar'),
+        felder: FIELDS.optional().describe('Felder der Kategorie aus dem Überblick, z.B. {"Länge (mm)": "80", "Durchmesser": "5"}'),
         tags: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
         bestand: z.enum(['menge', 'fuellstand', 'ohne']).describe('menge = gezählt, fuellstand = Verbrauchsmaterial, ohne = Kiste, deren Inhalt in den Tags steht'),
         menge: z.number().int().min(0).max(100000).optional(),
@@ -148,10 +174,12 @@ export function buildServer(store: Store): McpServer {
       if (same) { skipped.push(`${same.name} [${same.id}]`); continue; }
       const category = findCategory(categories, w.kategorie);
       if (w.kategorie && !category) notes.push(`Kategorie „${w.kategorie}“ gibt es nicht, ${w.name} bleibt in der Inbox.`);
+      const { attributes, unknown: unknownFields } = mergeFields({}, w.felder || {}, category);
+      if (unknownFields.length > 0) notes.push(`${w.name}: Nicht gespeichert: ${unknownFields.join(', ')}. ${fieldHint(category)}`);
       const mode = { menge: 'count', fuellstand: 'level', ohne: 'none' }[w.bestand];
       const base = { onShoppingList: false, quantity: w.menge ?? 1, minQuantity: null, stockMode: mode };
       const data = {
-        name: w.name, ean: '', productUrl: '', imageUrl: '', attributes: {}, tagX: null, tagY: null,
+        name: w.name, ean: '', productUrl: '', imageUrl: '', attributes, tagX: null, tagY: null,
         locationId: w.ort_id || '', spotNote: w.stelle || '', category: category?.name || '', tags: [...new Set(w.tags || [])],
         ...base, ...updateForLevel(base, mode === 'level' ? LEVELS[w.fuellstand || 'ausreichend'] : 'ok'),
         via: 'claude', createdAt,
@@ -169,13 +197,14 @@ export function buildServer(store: Store): McpServer {
 
   server.registerTool('item_aendern', {
     title: 'Item ändern',
-    description: 'Ergänzt oder korrigiert ein bestehendes Item: umbenennen, verschieben, Stelle, Tags, Bestand, Einkaufsliste. Nur angegebene Felder ändern sich.',
+    description: 'Ergänzt oder korrigiert ein bestehendes Item: umbenennen, verschieben, Stelle, Felder wie Länge und Durchmesser, Tags, Bestand, Einkaufsliste. Nur angegebene Felder ändern sich.',
     inputSchema: z.object({
       id: z.string().min(1).max(100),
       name: z.string().trim().min(1).max(120).optional(),
       ort_id: z.string().max(100).optional(),
       stelle: z.string().trim().max(120).optional().describe('leerer Text entfernt die Angabe'),
       kategorie: z.string().max(100).optional(),
+      felder: FIELDS.optional().describe('Felder der Kategorie aus dem Überblick, z.B. {"Länge (mm)": "80"}; leerer Text entfernt den Wert, nicht genannte bleiben'),
       tags_dazu: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
       tags_weg: z.array(z.string().max(60)).max(60).optional(),
       menge: z.number().int().min(0).max(100000).optional().describe('neue Gesamtmenge'),
@@ -192,12 +221,17 @@ export function buildServer(store: Store): McpServer {
     const category = findCategory(categories, a.kategorie);
     if (a.kategorie && !category) return problem(`Diese Kategorie gibt es nicht. Möglich sind: ${categories.map((c) => c.name).join(', ')}`);
 
+    const fieldCategory = category || findCategory(categories, item.category);
+    const fields = a.felder && mergeFields(item.attributes || {}, a.felder, fieldCategory);
+    if (fields && fields.unknown.length > 0) return problem(`Nichts geändert, unbekannte Felder: ${fields.unknown.join(', ')}. ${fieldHint(fieldCategory)}`);
+
     const change: Record<string, unknown> = {};
     let delta = 0;
     if (a.name) change.name = a.name;
     if (a.ort_id && a.ort_id !== item.locationId) Object.assign(change, { locationId: a.ort_id, tagX: null, tagY: null, spotNote: '' });
     if (a.stelle !== undefined) change.spotNote = a.stelle;
     if (category) change.category = category.name;
+    if (fields && Object.keys(a.felder || {}).length > 0) change.attributes = fields.attributes;
     if (a.tags_dazu || a.tags_weg) {
       const away = new Set((a.tags_weg || []).map(normalize));
       change.tags = [...new Set([...(item.tags || []), ...(a.tags_dazu || [])])].filter((t) => !away.has(normalize(t)));

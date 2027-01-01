@@ -40,6 +40,8 @@ GitHub-Projekt legen, niemandem schicken und nach Schritt 3 löschen.
 3. **Danach** `google-services.json` herunterladen und nach `android/app/` legen.
    Baue die App nicht ohne diese Datei.
 4. `npm install`, `npx cap sync`, in Android Studio ▶ **Run**, auf jedem Handy.
+5. Damit die Handykamera QR-Codes direkt in der App öffnet: siehe Abschnitt 6 in
+   [CAPACITOR.md](CAPACITOR.md).
 
 ## 5. Anmeldung einschalten und testen
 

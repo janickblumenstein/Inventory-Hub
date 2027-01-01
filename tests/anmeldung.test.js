@@ -159,6 +159,8 @@ test('Oberfläche: anmelden, öffnen, einladen, Schlüssel erstellen, abmelden',
     await page.screenshot({ path: 'einstellungen.png', fullPage: true });
     await page.goto(APP);
     await page.getByText('Altbestand-Säge').first().waitFor();
+    await page.goto(`${APP}/item/i1`);
+    await page.getByRole('heading', { name: 'Altbestand-Säge' }).waitFor();
     await page.goto(`${APP}/settings`);
     await page.getByRole('button', { name: /abmelden/ }).click();
     await page.getByRole('button', { name: 'Mit Google anmelden' }).waitFor();

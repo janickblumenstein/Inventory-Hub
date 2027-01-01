@@ -8,6 +8,7 @@ import ClaudeConnection from '../../components/ClaudeConnection';
 import Members from '../../components/Members';
 import { checkAi, getAiCode, setAiCode } from '../../lib/ai';
 import { DEFAULT_CATEGORIES, resolveCategories, type CategoryConfig } from '../../lib/categories';
+import { LOGIN_REQUIRED } from '../../lib/login';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { isNativePrintAvailable, searchPrinters, getNativeStatus, requestBluetoothPermissions, type BrotherPrinterConfig } from '../../lib/brotherPrint';
 
@@ -300,6 +301,7 @@ export default function SettingsPage() {
               <input type="text" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="z.B. ShedSync HQ oder Janick" className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl outline-none font-medium text-slate-800 focus:border-orange-500 transition" />
             </div>
           </div>
+          {!LOGIN_REQUIRED && <p className="text-sm text-slate-600 mt-4">Name der Werkstatt (zum Anmelden auf anderen Geräten): <strong className="text-slate-900 select-all">{workspaceId}</strong></p>}
         </div>
 
         {/* 🖨️ ETIKETTENDRUCKER */}

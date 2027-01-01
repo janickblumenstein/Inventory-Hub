@@ -53,6 +53,13 @@ das Inventar lesen und ergänzen können. Eingerichtet wird er in der App unter
 Schlüssels. Die Werkzeuge stehen in `lib/connector/server.ts`, die Anmeldung für
 Programme ohne Schlüssel (OAuth, nur mit Google-Anmeldung) in `lib/connector/oauth.ts`.
 
+## Einkaufsliste mit Gedächtnis
+
+Jedes Abhaken hält den Kauftag fest (`settings/shopping`). Daraus und aus der
+Einschätzung der KI entsteht pro Produkt ein Rhythmus, und im Tab *Einkauf*
+erscheint, was wohl wieder nötig ist. Von Hand gesetzte Rhythmen haben Vorrang.
+Die Regeln dafür stehen in `lib/shopping.ts`.
+
 ## Anmeldung mit Google
 
 Mit `NEXT_PUBLIC_LOGIN=google` verlangt die App ein Google-Konto, und jede

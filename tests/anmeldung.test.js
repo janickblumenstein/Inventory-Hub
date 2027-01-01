@@ -138,6 +138,101 @@ test('KI-Schlüssel: alter gilt weiter, persönlicher endet mit der Mitgliedscha
   assert.equal((await ask(key)).status, 401);
 });
 
+const dayBefore = (n) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zurich' }).format(new Date(Date.now() - n * 86_400_000));
+const shopping = async (id) => (await getDoc(doc(db(ANNA), `workspaces/${id}/settings/shopping`))).data()?.entries || {};
+const onList = async (id) => (await getDocs(query(collection(db(ANNA), `workspaces/${id}/items`), where('onShoppingList', '==', true)))).docs.map((d) => d.data().name).sort();
+
+async function kitchen(id) {
+  const key = makeKey(id);
+  await seed(async (d) => {
+    await setDoc(doc(d, 'workspaces', id), { owner: ANNA, members: [ANNA] });
+    await setDoc(doc(d, `workspaces/${id}/keys/${hash(key)}`), { person: ANNA, createdAt: 'x' });
+    const note = (name) => ({ name, shoppingOnly: true, onShoppingList: true, category: '', tags: [], quantity: 1, locationId: '', createdAt: '2026-12-01' });
+    await setDoc(doc(d, `workspaces/${id}/items/milch`), note('Milch'));
+    await setDoc(doc(d, `workspaces/${id}/items/brot`), note('Brot'));
+    await setDoc(doc(d, `workspaces/${id}/items/oel`), { name: 'Olivenöl', category: 'Lebensmittel', stockMode: 'level', stockLevel: 'low', onShoppingList: true, quantity: 1, locationId: '', tags: [], createdAt: '2026-12-01' });
+    await setDoc(doc(d, `workspaces/${id}/items/reis`), { name: 'Reis', category: 'Lebensmittel', stockMode: 'count', quantity: 1, onShoppingList: false, locationId: '', tags: [], createdAt: '2026-12-01' });
+    await setDoc(doc(d, `workspaces/${id}/settings/shopping`), { entries: {
+      kaffee: { name: 'Kaffee', dates: [dayBefore(63), dayBefore(42), dayBefore(21)] },
+      zucker: { name: 'Zucker', dates: [dayBefore(5)], rhythm: 60, rhythmBy: 'hand' },
+    } });
+  });
+  return key;
+}
+
+test('Einkauf: vorbereiten, abhaken, zurücknehmen, Rhythmus', async () => {
+  const key = await kitchen('kueche');
+  const ready = (await ask(key, 'einkauf_vorbereiten')).body;
+  assert.match(ready, /wieder fällig: Kaffee \(zuletzt vor 21 Tagen, alle 3 Wochen\)/);
+  assert.match(ready, /Auf der Liste: .*Milch/);
+
+  assert.match((await ask(key, 'einkauf_erledigen', { alles_ausser: ['Butter'] })).body, /steht nicht auf der Liste/);
+  assert.deepEqual(await onList('kueche'), ['Brot', 'Milch', 'Olivenöl']);
+  assert.match((await ask(key, 'einkauf_erledigen', { alles_ausser: ['Milch'] })).body, /Abgehakt \(2\)/);
+  assert.deepEqual(await onList('kueche'), ['Milch']);
+  assert.equal((await getDoc(doc(db(ANNA), 'workspaces/kueche/items/oel'))).data().stockLevel, 'full');
+  assert.deepEqual((await shopping('kueche')).brot.dates, [dayBefore(0)]);
+
+  await ask(key, 'einkauf_erledigen', { gekauft: [{ name: 'Reis', menge: 2 }, { name: 'Glühwein' }], datum: dayBefore(1) });
+  assert.equal((await getDoc(doc(db(ANNA), 'workspaces/kueche/items/reis'))).data().quantity, 3);
+  assert.deepEqual((await shopping('kueche')).gluehwein.dates, [dayBefore(1)]);
+
+  await ask(key, 'einkauf_zuruecknehmen', { namen: ['Brot'] });
+  assert.deepEqual(await onList('kueche'), ['Brot', 'Milch']);
+  assert.deepEqual((await shopping('kueche')).brot.dates, []);
+
+  await ask(key, 'einkauf_notieren', { eintraege: ['Reis', 'milch', 'Eier'] });
+  assert.deepEqual(await onList('kueche'), ['Brot', 'Eier', 'Milch', 'Reis']);
+
+  assert.match((await ask(key, 'einkauf_rhythmus', { eintraege: [{ name: 'Zucker', tage: 30 }, { name: 'Milch', tage: 7 }] })).body, /bleibt: Zucker/);
+  let log = await shopping('kueche');
+  assert.deepEqual([log.zucker.rhythm, log.milch.rhythm, log.milch.rhythmBy], [60, 7, 'ki']);
+  await ask(key, 'einkauf_rhythmus', { eintraege: [{ name: 'Zucker', tage: 30 }], auf_wunsch: true });
+  log = await shopping('kueche');
+  assert.deepEqual([log.zucker.rhythm, log.zucker.rhythmBy, log.zucker.dates.length], [30, 'hand', 1]);
+});
+
+test('Oberfläche: Vorschlag übernehmen, abhaken, live mit der KI, Rhythmus übersteuern', async () => {
+  const key = await kitchen('kueche-2');
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const until = async (check) => { for (let i = 0; i < 40; i++) { if (await check()) return; await page.waitForTimeout(250); } assert.fail('Nicht gespeichert'); };
+  try {
+    await page.goto(APP);
+    const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Mit Google anmelden' }).click()]);
+    await popup.waitForLoadState('load');
+    await popup.getByText(ANNA).first().click();
+    await page.getByRole('button', { name: 'kueche-2', exact: true }).click();
+    await page.getByRole('button', { name: /Einkauf/ }).first().click();
+    await page.getByText('zuletzt vor 21 Tagen, sonst alle 3 Wochen').waitFor();
+    await page.screenshot({ path: 'einkauf.png', fullPage: true });
+    await page.getByRole('button', { name: 'Kaffee auf die Liste' }).click();
+    await until(async () => (await onList('kueche-2')).includes('Kaffee'));
+    assert.equal(await page.getByRole('heading', { name: 'Kaffee', exact: true }).count(), 1);
+
+    const buy = (name) => page.getByRole('link').filter({ has: page.getByRole('heading', { name, exact: true }) }).getByRole('button', { name: /Gekauft/ }).click();
+    await buy('Milch');
+    await until(async () => (await shopping('kueche-2')).milch?.dates?.length === 1);
+    await page.getByRole('button', { name: 'Rückgängig' }).click();
+    await page.getByRole('heading', { name: 'Milch', exact: true }).waitFor();
+    await until(async () => (await shopping('kueche-2')).milch.dates.length === 0);
+
+    await ask(key, 'einkauf_erledigen', { gekauft: [{ name: 'Brot' }] });
+    await page.getByRole('heading', { name: 'Brot', exact: true }).waitFor({ state: 'detached' });
+
+    await page.getByText('Einkaufsrhythmus ändern').click();
+    await page.getByLabel('Rhythmus für Kaffee').selectOption('14');
+    await until(async () => (await shopping('kueche-2')).kaffee.rhythm === 14);
+    await page.getByLabel('Rhythmus für Kaffee').selectOption('auto');
+    await until(async () => { const { kaffee } = await shopping('kueche-2'); return kaffee.rhythm === undefined && kaffee.dates.length === 3; });
+  } catch (e) {
+    console.log('Seite:', page.url(), await page.locator('body').innerText());
+    throw e;
+  } finally {
+    await browser.close();
+  }
+});
+
 const CALLBACK = 'https://ki.example.com/callback';
 const post = (path, body, headers = {}) => fetch(`${APP}${path}`, { method: 'POST', headers, body });
 const json = (path, body, headers = {}) => post(path, JSON.stringify(body), { 'Content-Type': 'application/json', ...headers });

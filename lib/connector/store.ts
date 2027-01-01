@@ -1,9 +1,10 @@
 // Datenzugriff der Claude-Verbindung auf dem Server
 import { initializeApp } from 'firebase/app';
-import { addDoc, collection, connectFirestoreEmulator, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, where, writeBatch } from 'firebase/firestore/lite';
+import { addDoc, arrayRemove, arrayUnion, collection, connectFirestoreEmulator, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, setDoc, where, writeBatch } from 'firebase/firestore/lite';
 import { firebaseConfig } from '../firebaseConfig';
 import { resolveCategories, type CategoryConfig } from '../categories';
 import type { Place } from '../places';
+import { shoppingKey, type ShoppingLog } from '../shopping';
 import { signInServer } from './access';
 import { hashKey } from './key';
 
@@ -103,6 +104,31 @@ export class Store {
   }
   async loans(): Promise<any[]> {
     return (await getDocs(query(this.col('loans'), where('status', '==', 'active')))).docs.map((d) => d.data());
+  }
+  async shoppingLog(): Promise<ShoppingLog> {
+    return (await getDoc(doc(this.col('settings'), 'shopping'))).data()?.entries || {};
+  }
+  // Erledigt einen Einkauf in einem Zug: Items anpassen, Notizen löschen, Kauftag festhalten.
+  async recordPurchases(day: string, bought: { name: string; item?: Item; change?: Record<string, unknown>; delta?: number }[]) {
+    const batch = writeBatch(db);
+    const entries: Record<string, unknown> = {};
+    for (const { name, item, change, delta } of bought) {
+      entries[shoppingKey(name)] = { name, dates: arrayUnion(day) };
+      if (!item) continue;
+      if (item.shoppingOnly) batch.delete(this.itemRef(item.id));
+      else if (change) batch.update(this.itemRef(item.id), { ...change, ...this.stamp() });
+      if (delta) batch.set(doc(collection(this.itemRef(item.id), 'movements')), { delta, at: new Date().toISOString() });
+    }
+    batch.set(doc(this.col('settings'), 'shopping'), { entries }, { merge: true });
+    await batch.commit();
+  }
+  async forgetPurchases(day: string, names: string[]) {
+    const entries = Object.fromEntries(names.map((name) => [shoppingKey(name), { dates: arrayRemove(day) }]));
+    await setDoc(doc(this.col('settings'), 'shopping'), { entries }, { merge: true });
+  }
+  async setRhythms(rhythms: { name: string; rhythm: number; rhythmBy: 'ki' | 'hand' }[]) {
+    const entries = Object.fromEntries(rhythms.map((r) => [shoppingKey(r.name), r]));
+    await setDoc(doc(this.col('settings'), 'shopping'), { entries }, { merge: true });
   }
   async createPlace(place: Record<string, unknown>): Promise<string> {
     return (await addDoc(this.col('locations'), place)).id;

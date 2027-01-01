@@ -5,6 +5,7 @@ import type { CategoryConfig } from '../categories';
 import { childrenOf, newLocationCode, pathTo, withDescendants, type Place } from '../places';
 import { itemSearchText, matchesQuery, normalize } from '../search';
 import { getStockLevel, getStockMode, isListedInInventory, isLowStock, STOCK_LEVELS, updateForLevel, updateForQuantity } from '../stock';
+import { daysBetween, dueEntries, lastBought, MAX_RHYTHM, measuredRhythm, rhythmOf, rhythmText, shoppingKey, sinceText, today } from '../shopping';
 import type { Item, Store } from './store';
 
 const INSTRUCTIONS = `ShedSync ist das Inventar einer privaten Werkstatt samt Haus: Lagerorte (verschachtelt, z.B. Keller › Regal links › Box) und die Items darin.
@@ -19,6 +20,10 @@ So gehst Du vor:
 - Kleinkram und gemischter Inhalt ("in der Kiste sind Pinsel, Rollen und Klebeband") wird EIN Item mit bestand "ohne" und dem Inhalt als Tags.
 - Verbrauchsmaterial wie Schrauben oder Leim bekommt bestand "fuellstand". Gezählt wird nur, wenn sie eine Zahl nennt oder es ein einzelnes Gerät ist.
 - Kategorien haben eigene Felder (im Überblick in Klammern, z.B. Länge und Durchmesser). Genannte Werte gehören in felder, die wichtigste Grösse zusätzlich in den Namen.
+- Einkaufen: Will die Person einkaufen gehen oder die Liste machen, rufe zuerst einkauf_vorbereiten auf. Nenne, was draufsteht, und frage kurz nach dem, was wohl fehlt. Auf die Liste kommt es erst nach ihrem Ja.
+- Hat sie eingekauft ("alles ausser Milch"), benutze einkauf_erledigen. Nur so entsteht der Verlauf.
+- Den Einkaufsrhythmus bestimmst Du, nicht die Person. Setze ihn mit einkauf_rhythmus ohne Rückfrage, sobald etwas regelmässig Gekauftes noch keinen hat, und passe ihn an, wenn der Verlauf deutlich abweicht. Von Hand gesetzte änderst Du nur, wenn sie es ausdrücklich sagt.
+- Benutze für dasselbe Produkt immer den Namen aus Liste oder Verlauf, sonst zerfällt der Verlauf.
 - Masse, Marken und Mengen nie erfinden. Bei Unklarheit, die später stört, stelle höchstens eine kurze Frage.
 - Bestätige kurz, was Du gespeichert hast. Im Sprachmodus ein bis zwei Sätze, keine Listen und keine IDs vorlesen.`;
 
@@ -251,16 +256,150 @@ export function buildServer(store: Store): McpServer {
 
   server.registerTool('einkauf_notieren', {
     title: 'Einkauf notieren',
-    description: 'Schreibt Dinge auf die Einkaufsliste, die nicht im Inventar sind. Für bestehende Items item_aendern mit einkaufsliste benutzen.',
+    description: 'Schreibt Dinge auf die Einkaufsliste, z.B. Lebensmittel. Gleichnamige Items aus dem Inventar werden erkannt.',
     inputSchema: z.object({ eintraege: z.array(z.string().trim().min(1).max(120)).min(1).max(40) }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, async ({ eintraege }) => {
-    const open = new Set((await store.items()).filter((i) => i.onShoppingList).map((i) => normalize(i.name || '')));
-    const fresh = [...new Set(eintraege)].filter((e) => !open.has(normalize(e)));
+    const items = await store.items();
+    const open = new Set(items.filter((i) => i.onShoppingList).map((i) => shoppingKey(i.name || '')));
+    const fresh = [...new Map(eintraege.map((e) => [shoppingKey(e), e])).entries()].filter(([key]) => !open.has(key)).map(([, e]) => e);
     if (fresh.length === 0) return text('Steht alles schon auf der Einkaufsliste.');
     const createdAt = new Date().toISOString();
-    await store.createItems(fresh.map((name) => ({ name, shoppingOnly: true, onShoppingList: true, category: '', tags: [], quantity: 1, locationId: '', via: 'claude', createdAt })));
+    // Was es im Inventar gibt, kommt als dieses Item auf die Liste, nicht als doppelte Notiz.
+    const known = new Map(items.filter(isListedInInventory).map((i) => [shoppingKey(i.name || ''), i]));
+    for (const e of fresh) { const item = known.get(shoppingKey(e)); if (item) await store.updateItem(item.id, { onShoppingList: true }); }
+    const notes = fresh.filter((e) => !known.has(shoppingKey(e)));
+    if (notes.length > 0) await store.createItems(notes.map((name) => ({ name, shoppingOnly: true, onShoppingList: true, category: '', tags: [], quantity: 1, locationId: '', via: 'claude', createdAt })));
     return text(`Notiert: ${fresh.join(', ')}`);
+  });
+
+  server.registerTool('einkauf_vorbereiten', {
+    title: 'Einkauf vorbereiten',
+    description: 'Zeigt die Einkaufsliste, was nach dem üblichen Rhythmus wieder fällig ist, was im Inventar knapp ist und was zuletzt gekauft wurde. Für "was brauchen wir", "haben wir etwas vergessen", "was haben wir letzte Woche gekauft".',
+    inputSchema: z.object({ verlauf_tage: z.number().int().min(1).max(365).optional().describe('wie weit zurück der Verlauf reicht, Standard 28') }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ verlauf_tage = 28 }) => {
+    const [items, log] = await Promise.all([store.items(), store.shoppingLog()]);
+    const day = today();
+    const listed = items.filter((i) => i.onShoppingList);
+    const due = dueEntries(log, new Set(listed.map((i) => shoppingKey(i.name || ''))), day);
+    const low = items.filter((i) => isListedInInventory(i) && isLowStock(i) && !i.onShoppingList);
+    const recent = new Map<string, string[]>();
+    Object.values(log).forEach((e) => new Set(e.dates || []).forEach((d) => {
+      if (daysBetween(d, day) <= verlauf_tage) recent.set(d, [...(recent.get(d) || []), e.name]);
+    }));
+    const rhythms = Object.values(log).map((e) => {
+      const count = new Set(e.dates || []).size, last = lastBought(e), rhythm = rhythmOf(e), measured = measuredRhythm(e);
+      const by = e.rhythm === undefined ? 'gemessen' : e.rhythmBy === 'hand' ? 'von Hand' : 'von der KI';
+      return `${e.name}: ${rhythm === null ? 'noch kein Rhythmus' : rhythm === 0 ? 'nie vorschlagen' : rhythmText(rhythm)}${rhythm === null ? '' : ` (${by})`}${measured !== null && e.rhythm !== undefined ? `, gemessen ${measured} Tage` : ''}, ${count}-mal gekauft${last ? `, zuletzt ${last}` : ''}`;
+    });
+    return text([
+      `Heute ist ${day}.`,
+      `Auf der Liste: ${listed.map((i) => `${i.name} [${i.id}]`).join(', ') || '(leer)'}`,
+      `Nach Rhythmus wieder fällig: ${due.map((d) => `${d.name} (zuletzt ${sinceText(d.since)}, ${rhythmText(d.rhythm)})`).join(', ') || '(nichts)'}`,
+      `Im Inventar knapp, nicht auf der Liste: ${low.map((i) => i.name).join(', ') || '(nichts)'}`,
+      `Gekauft in den letzten ${verlauf_tage} Tagen:\n${[...recent].sort(([a], [b]) => b.localeCompare(a)).map(([d, names]) => `${d}: ${names.join(', ')}`).join('\n') || '(nichts festgehalten)'}`,
+      `Rhythmen:\n${rhythms.slice(0, 200).join('\n') || '(noch keine)'}`,
+    ].join('\n\n'));
+  });
+
+  server.registerTool('einkauf_erledigen', {
+    title: 'Einkauf erledigen',
+    description: 'Hakt Gekauftes ab und hält den Kauftag fest. Entweder gekauft angeben (auch Dinge, die nicht auf der Liste standen) oder alles_ausser für "alles gekauft ausser …" (leere Liste = alles).',
+    inputSchema: z.object({
+      gekauft: z.array(z.object({
+        name: z.string().trim().min(1).max(120).describe('Name oder ID von der Liste'),
+        menge: z.number().int().min(1).max(10000).optional().describe('nur bei gezählten Inventar-Items: kommt zum Bestand dazu'),
+      })).min(1).max(100).optional(),
+      alles_ausser: z.array(z.string().trim().min(1).max(120)).max(100).optional(),
+      datum: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Kauftag JJJJ-MM-TT, Standard heute'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, async ({ gekauft, alles_ausser, datum }) => {
+    if (!gekauft === !alles_ausser) return problem('Gib entweder gekauft oder alles_ausser an.');
+    const day = datum || today();
+    if (Number.isNaN(Date.parse(day)) || daysBetween(day, today()) < 0 || daysBetween(day, today()) > 365) return problem('Dieses Datum geht nicht.');
+    const items = await store.items();
+    const listed = items.filter((i) => i.onShoppingList);
+    // Zuerst ID oder genauer Name, sonst ein eindeutiger Treffer
+    const find = (wanted: string, among: Item[]): Item[] => {
+      const exact = among.filter((i) => i.id === wanted || shoppingKey(i.name || '') === shoppingKey(wanted));
+      return exact.length > 0 ? exact.slice(0, 1) : among.filter((i) => matchesQuery(i.name || '', wanted));
+    };
+    const unclear = (wanted: string, hits: Item[]) => problem(`Nichts abgehakt: „${wanted}“ ${hits.length > 0 ? `passt auf mehrere: ${hits.map((i) => i.name).join(', ')}` : 'steht nicht auf der Liste'}.`);
+
+    const done = new Map<string, { name: string; item?: Item; menge?: number }>();
+    if (alles_ausser) {
+      const keep = new Set<string>();
+      for (const wanted of alles_ausser) {
+        const hits = find(wanted, listed);
+        if (hits.length !== 1) return unclear(wanted, hits);
+        keep.add(hits[0].id);
+      }
+      listed.filter((i) => !keep.has(i.id)).forEach((i) => done.set(i.id, { name: i.name || 'Item', item: i }));
+    } else for (const { name, menge } of gekauft!) {
+      const hits = find(name, listed);
+      if (hits.length > 1) return unclear(name, hits);
+      const item = hits[0] || items.find((i) => isListedInInventory(i) && (i.id === name || shoppingKey(i.name || '') === shoppingKey(name)));
+      done.set(item?.id || shoppingKey(name), { name: item?.name || name, item, menge });
+    }
+    if (done.size === 0) return text('Auf der Liste steht nichts zum Abhaken.');
+
+    await store.recordPurchases(day, [...done.values()].map(({ name, item, menge }) => {
+      if (!item || item.shoppingOnly) return { name, item };
+      const mode = getStockMode(item);
+      const change: Record<string, unknown> = { onShoppingList: false };
+      if (mode === 'level') change.stockLevel = 'full';
+      const delta = mode === 'count' ? menge || 0 : 0;
+      if (delta) change.quantity = (Number(item.quantity) || 0) + delta;
+      return { name, item, change, delta };
+    }));
+    const left = listed.filter((i) => !done.has(i.id));
+    return text(`Abgehakt (${done.size}): ${[...done.values()].map((d) => d.name).join(', ')}.\nNoch auf der Liste: ${left.map((i) => i.name).join(', ') || 'nichts'}.`);
+  });
+
+  server.registerTool('einkauf_zuruecknehmen', {
+    title: 'Abhaken zurücknehmen',
+    description: 'Macht ein Abhaken rückgängig, z.B. nach einem Hörfehler: entfernt den Kauftag und setzt es wieder auf die Liste. Eine erhöhte Menge danach mit item_aendern korrigieren.',
+    inputSchema: z.object({ namen: z.array(z.string().trim().min(1).max(120)).min(1).max(100), datum: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Kauftag, Standard heute') }),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, async ({ namen, datum }) => {
+    const day = datum || today();
+    const [items, log] = await Promise.all([store.items(), store.shoppingLog()]);
+    const entries = namen.map((n) => log[shoppingKey(n)]);
+    const missing = namen.filter((_, i) => !entries[i]?.dates?.includes(day));
+    if (missing.length > 0) return problem(`Nichts geändert, an diesem Tag nicht gekauft: ${missing.join(', ')}.`);
+    const names = entries.map((e) => e.name);
+    await store.forgetPurchases(day, names);
+    const notes: string[] = [];
+    for (const name of names) {
+      const item = items.find((i) => shoppingKey(i.name || '') === shoppingKey(name));
+      if (!item) notes.push(name);
+      else if (!item.onShoppingList) await store.updateItem(item.id, { onShoppingList: true, ...(getStockMode(item) === 'level' ? { stockLevel: 'low' } : {}) });
+    }
+    const createdAt = new Date().toISOString();
+    if (notes.length > 0) await store.createItems(notes.map((name) => ({ name, shoppingOnly: true, onShoppingList: true, category: '', tags: [], quantity: 1, locationId: '', via: 'claude', createdAt })));
+    return text(`Wieder auf der Liste: ${names.join(', ')}`);
+  });
+
+  server.registerTool('einkauf_rhythmus', {
+    title: 'Einkaufsrhythmus setzen',
+    description: 'Legt fest, alle wie viele Tage etwas gekauft wird. Schätze selbst aus Verlauf und Alltagswissen (z.B. Milch 7). Von Hand gesetzte bleiben, ausser die Person verlangt ausdrücklich eine Änderung.',
+    inputSchema: z.object({
+      eintraege: z.array(z.object({ name: z.string().trim().min(1).max(120), tage: z.number().int().min(0).max(MAX_RHYTHM).describe('0 = nie vorschlagen') })).min(1).max(100),
+      auf_wunsch: z.boolean().optional().describe('true nur, wenn die Person diesen Rhythmus selbst genannt hat; gilt dann als von Hand gesetzt'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async ({ eintraege, auf_wunsch }) => {
+    const log = await store.shoppingLog();
+    const locked = (name: string) => !auf_wunsch && log[shoppingKey(name)]?.rhythmBy === 'hand';
+    const open = eintraege.filter((e) => !locked(e.name));
+    if (open.length > 0) await store.setRhythms(open.map((e) => ({ name: log[shoppingKey(e.name)]?.name || e.name, rhythm: e.tage, rhythmBy: auf_wunsch ? 'hand' : 'ki' })));
+    const kept = eintraege.filter((e) => locked(e.name));
+    return text([
+      open.length > 0 ? `Gesetzt: ${open.map((e) => `${e.name} ${e.tage === 0 ? 'nie vorschlagen' : rhythmText(e.tage)}`).join(', ')}` : 'Nichts geändert.',
+      kept.length > 0 ? `Von Hand gesetzt, bleibt: ${kept.map((e) => e.name).join(', ')}` : '',
+    ].filter(Boolean).join('\n'));
   });
 
   server.registerTool('erfassung_zuruecknehmen', {

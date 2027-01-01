@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useMemo } from 'react';
 import { db } from '../lib/firebase';
-import { collection, getDocs, orderBy, query, where, writeBatch, doc, getDoc, updateDoc, addDoc, setDoc, deleteDoc } from 'firebase/firestore';
+import { arrayRemove, arrayUnion, collection, deleteField, getDocs, onSnapshot, orderBy, query, where, writeBatch, doc, getDoc, updateDoc, addDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import QRCode from 'react-qr-code';
@@ -20,6 +20,8 @@ import { childrenOf, pathTo, type Place, type RootMap } from '../lib/places';
 import { loadRootMap } from '../lib/placeStore';
 import { recentItems } from '../lib/recent';
 import { PlacePreview } from '../components/PlaceMap';
+import ShoppingRhythm from '../components/ShoppingRhythm';
+import { shoppingKey, today, type ShoppingLog } from '../lib/shopping';
 import QuickCommand, { type QuickChange } from '../components/QuickCommand';
 
 const VIEW_KEY = 'shedsync_dashboard_view';
@@ -57,6 +59,7 @@ export default function Dashboard() {
   const [isPreparingLabels, setIsPreparingLabels] = useState(false);
   const [printItems, setPrintItems] = useState<any[]>([]);
   const [showQuick, setShowQuick] = useState(false);
+  const [shoppingLog, setShoppingLog] = useState<ShoppingLog>({});
   const [notice, setNotice] = useState<{ text: string; undo?: () => void } | null>(null);
   
   // 🔥 NEU: Tab Navigation
@@ -141,6 +144,25 @@ export default function Dashboard() {
       }
     }
   }, [workspaceId]);
+
+  // Der Einkauf läuft live mit: Hakt jemand anderes oder die KI etwas ab, verschwindet es hier sofort.
+  useEffect(() => {
+    if (!workspaceId || loading || activeTab !== 'shopping') return;
+    const workspaceRef = doc(db, 'workspaces', workspaceId);
+    const quiet = (e: unknown) => console.warn('Einkaufsliste live:', e);
+    const stopList = onSnapshot(query(collection(workspaceRef, 'items'), where('onShoppingList', '==', true)), (snap) => {
+      const listed = new Map(snap.docs.map(d => [d.id, { id: d.id, ...d.data(), locationId: d.data().locationId || '' } as any]));
+      setItems(prev => {
+        const known = new Set(prev.map(i => i.id));
+        const kept = prev
+          .filter(i => listed.has(i.id) || !(i.shoppingOnly && i.onShoppingList))
+          .map(i => listed.get(i.id) || (i.onShoppingList ? { ...i, onShoppingList: false } : i));
+        return [...Array.from(listed.values()).filter(i => !known.has(i.id)), ...kept];
+      });
+    }, quiet);
+    const stopLog = onSnapshot(doc(workspaceRef, 'settings', 'shopping'), (snap) => setShoppingLog(snap.data()?.entries || {}), quiet);
+    return () => { stopList(); stopLog(); };
+  }, [workspaceId, loading, activeTab]);
 
   // Beim Zurückkommen (z.B. von einem Item) Tab, Suche und Position wiederherstellen.
   useEffect(() => {
@@ -414,6 +436,33 @@ export default function Dashboard() {
     }
   };
 
+  const addLocally = (item: any) => setItems(prev => [item, ...prev.filter(i => i.id !== item.id)]);
+
+  // Kauftag festhalten, daraus entsteht der Einkaufsrhythmus. Gibt zurück, wie man ihn wieder entfernt.
+  const logPurchase = (name: string): (() => void) => {
+    const key = shoppingKey(name || '');
+    if (!key || !workspaceId) return () => {};
+    const day = today();
+    const ref = doc(db, 'workspaces', workspaceId, 'settings', 'shopping');
+    const already = shoppingLog[key]?.dates?.includes(day);
+    setDoc(ref, { entries: { [key]: { name, dates: arrayUnion(day) } } }, { merge: true }).catch((e) => console.warn('Kaufverlauf:', e));
+    return () => { if (!already) setDoc(ref, { entries: { [key]: { dates: arrayRemove(day) } } }, { merge: true }).catch(() => {}); };
+  };
+
+  const setRhythm = async (key: string, days: number | null) => {
+    const value = days === null ? { rhythm: deleteField(), rhythmBy: deleteField() } : { rhythm: days, rhythmBy: 'hand' };
+    try { await setDoc(doc(db, 'workspaces', workspaceId!, 'settings', 'shopping'), { entries: { [key]: value } }, { merge: true }); } catch { alert('Fehler beim Speichern.'); }
+  };
+
+  // Vorschläge auf die Liste: das Inventar-Item gleichen Namens, sonst eine Notiz.
+  const putOnList = async (names: string[]) => {
+    for (const name of names) {
+      const item = items.find(i => shoppingKey(i.name || '') === shoppingKey(name));
+      if (!await applyQuickChanges([item ? { kind: 'update', item, update: { onShoppingList: true } } : { kind: 'create', name }])) return;
+    }
+    setNotice({ text: names.length === 1 ? `${names[0]} steht auf der Liste` : `${names.length} Dinge stehen auf der Liste` });
+  };
+
   // ✓ Gekauft: von der Liste nehmen, Füllstand-Items gelten wieder als voll.
   const markBought = async (item: any, e: React.MouseEvent) => {
     e.preventDefault();
@@ -423,9 +472,10 @@ export default function Dashboard() {
     const update: Record<string, unknown> = { onShoppingList: false };
     if (getStockMode(item) === 'level') update.stockLevel = 'full';
     if (!await saveItemUpdate(item, update)) return;
+    const unlog = logPurchase(item.name);
     setNotice({
       text: `${item.name} gekauft`,
-      undo: () => saveItemUpdate(item, { onShoppingList: true, ...(update.stockLevel ? { stockLevel: getStockLevel(item) } : {}) }),
+      undo: () => { unlog(); saveItemUpdate(item, { onShoppingList: true, ...(update.stockLevel ? { stockLevel: getStockLevel(item) } : {}) }); },
     });
   };
 
@@ -436,13 +486,14 @@ export default function Dashboard() {
     setItems(prev => prev.filter(i => i.id !== id));
     try {
       await deleteDoc(itemRef);
+      const unlog = logPurchase(item.name);
       setNotice({
         text: `${item.name} erledigt`,
-        undo: async () => { await setDoc(itemRef, data); setItems(prev => [item, ...prev]); },
+        undo: async () => { unlog(); await setDoc(itemRef, data); addLocally(item); },
       });
       return true;
     } catch {
-      setItems(prev => [item, ...prev]);
+      addLocally(item);
       alert('Fehler beim Speichern.');
       return false;
     }
@@ -452,13 +503,14 @@ export default function Dashboard() {
     for (const change of changes) {
       if (change.kind === 'update') {
         if (!await saveItemUpdate(change.item, change.update, change.delta)) return false;
+        if (change.bought) logPurchase(change.item.name);
       } else if (change.kind === 'remove') {
         if (!await removeShoppingEntry(change.item)) return false;
       } else {
         const entry = { name: change.name, shoppingOnly: true, onShoppingList: true, category: '', tags: [], quantity: 1, locationId: '', createdAt: new Date().toISOString() };
         try {
           const ref = await addDoc(collection(db, 'workspaces', workspaceId!, 'items'), entry);
-          setItems(prev => [{ id: ref.id, ...entry }, ...prev]);
+          addLocally({ id: ref.id, ...entry });
         } catch {
           alert('Fehler beim Speichern.');
           return false;
@@ -846,6 +898,10 @@ export default function Dashboard() {
           >
             + Etwas notieren
           </button>
+        )}
+
+        {activeTab === 'shopping' && (
+          <ShoppingRhythm log={shoppingLog} listed={items.filter(i => i.onShoppingList).map(i => i.name || '')} onAdd={putOnList} onRhythm={setRhythm} />
         )}
 
         {scannedLocationFilter && (

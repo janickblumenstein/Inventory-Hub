@@ -7,7 +7,7 @@ import { getStockMode, updateForLevel, updateForQuantity } from '../lib/stock';
 import { useBackToClose } from './useBackToClose';
 
 export type QuickChange =
-  | { kind: 'update'; item: any; update: Record<string, unknown>; delta?: number }
+  | { kind: 'update'; item: any; update: Record<string, unknown>; delta?: number; bought?: boolean }
   | { kind: 'remove'; item: any }
   | { kind: 'create'; name: string };
 
@@ -44,10 +44,10 @@ function toChange(action: QuickAction, item: any | null): QuickChange | null {
     return { kind: 'update', item, update: { onShoppingList: action.level !== 'full' } };
   }
   if (action.type === 'bought') {
-    if (mode === 'level') return { kind: 'update', item, update: { ...updateForLevel(item, 'full'), onShoppingList: false } };
-    if (mode === 'none') return { kind: 'update', item, update: { onShoppingList: false } };
+    if (mode === 'level') return { kind: 'update', item, update: { ...updateForLevel(item, 'full'), onShoppingList: false }, bought: true };
+    if (mode === 'none') return { kind: 'update', item, update: { onShoppingList: false }, bought: true };
     const amount = action.amount ?? 1;
-    return { kind: 'update', item, update: { quantity: (Number(item.quantity) || 0) + amount, onShoppingList: false }, delta: amount };
+    return { kind: 'update', item, update: { quantity: (Number(item.quantity) || 0) + amount, onShoppingList: false }, delta: amount, bought: true };
   }
   if (mode !== 'count') return null;
   const quantity = Math.max(0, (Number(item.quantity) || 0) - action.amount);

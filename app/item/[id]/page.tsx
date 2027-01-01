@@ -7,6 +7,8 @@ import Link from 'next/link';
 import QRCode from 'react-qr-code';
 import { useWorkspace } from '../../../context/WorkspaceContext';
 import { tryPrintNative, tryPrintLoanNative } from '../../../lib/brotherPrint';
+import { withLabelIcons } from '../../../lib/labelIcons';
+import { svgDataUrl } from '../../../lib/labelText';
 import LabelLines from '../../../components/LabelLines';
 import { getStockMode, getStockLevel, updateForLevel, updateForQuantity, type StockLevel } from '../../../lib/stock';
 import { isOverdue } from '../../../lib/loans';
@@ -272,8 +274,13 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
   // Nativ (Android-App): direkt per Bluetooth an den Brother-Drucker.
   // Sonst (PC/iPhone-Browser): window.print()-Fallback.
   const handlePrintLabel = async () => {
+    if (!workspaceId || isUpdating) return;
+    setIsUpdating(true);
+    const [label] = await withLabelIcons(workspaceId, [{ id: item.id, name: item.name, tags: item.tags, category: item.category, attributes: item.attributes, labelIcon: item.labelIcon }]);
+    setItem((current: any) => ({ ...current, labelIcon: label.labelIcon }));
+    setIsUpdating(false);
     const handled = await tryPrintNative(
-      [{ id: item.id, name: item.name, tags: item.tags, category: item.category, attributes: item.attributes }],
+      [label],
       ownerName,
       brotherPrinter,
       window.location.origin
@@ -345,10 +352,11 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
                     <button onClick={handleShare} className="bg-slate-100 hover:bg-slate-200 text-slate-600 px-2.5 py-2 rounded-lg transition text-sm" title="Teilen" aria-label="Teilen">📤</button>
                     <button
                       onClick={handlePrintLabel}
+                      disabled={isUpdating}
                       className="bg-slate-100 hover:bg-slate-200 text-slate-600 px-2.5 py-2 rounded-lg transition text-sm font-medium"
                       title="QR-Etikett drucken"
                     >
-                      🖨️ <span className="hidden sm:inline">Etikett</span>
+                      {isUpdating ? '⏳' : '🖨️'} <span className="hidden sm:inline">Etikett</span>
                     </button>
                     <Link href={`/item/${item.id}/edit`} className="bg-slate-100 hover:bg-slate-200 text-slate-600 px-2.5 py-2 rounded-lg transition text-sm font-medium whitespace-nowrap">
                       ✏️ Bearbeiten
@@ -645,6 +653,7 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
             <div className="text-left min-w-0">
               <LabelLines item={item} />
             </div>
+            {item.labelIcon?.svg && <img src={svgDataUrl(item.labelIcon.svg)} alt="" style={{ width: '12mm', height: '12mm' }} />}
           </div>
         </div>
       )}

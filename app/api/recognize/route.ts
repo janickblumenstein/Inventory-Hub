@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { checkAccess, DEFAULT_MODEL } from '../../../lib/aiAccess';
 
 // Bilderkennung über die Gemini-API. Benötigt auf dem Server:
 //   GEMINI_API_KEY  Schlüssel aus Google AI Studio
@@ -7,20 +7,8 @@ import { timingSafeEqual } from 'node:crypto';
 // Optional: GEMINI_MODEL
 export const maxDuration = 60;
 
-const DEFAULT_MODEL = 'gemini-3.8-flash';
 const BUCKET_PATH = '/v0/b/werkstatt-hub.firebasestorage.app/o/';
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
-
-type Access = 'ready' | 'wrong-code' | 'not-configured';
-
-function checkAccess(request: Request): Access {
-  const expected = process.env.AI_ACCESS_CODE;
-  if (!process.env.GEMINI_API_KEY || !expected) return 'not-configured';
-  let given = '';
-  try { given = decodeURIComponent(request.headers.get('x-ai-code') || ''); } catch { /* ungültig kodiert */ }
-  const a = Buffer.from(given), b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b) ? 'ready' : 'wrong-code';
-}
 
 export async function GET(request: Request) {
   return Response.json({ status: checkAccess(request) });

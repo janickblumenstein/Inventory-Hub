@@ -8,7 +8,7 @@
 // - QR mit Ruhezone (weißer Rand) und ganzzahligen Modul-Pixeln -> scannbar.
 // - Am Ende ein harter Schwarz/Weiß-Threshold: Thermodrucker können kein Grau.
 import QRCode from 'qrcode';
-import { labelText, labelDiameter, type LabelItem } from './labelText';
+import { labelText, labelDiameter, svgDataUrl, type LabelItem } from './labelText';
 
 export type { LabelItem };
 
@@ -26,6 +26,7 @@ export type LabelLoan = {
 };
 
 const DPI = 180;
+const ICON_PX = 96;
 const LABEL_HEIGHT = 128;          // druckbare Höhe auf 24-mm-Tape
 export const DEFAULT_LABEL_LENGTH_MM = 60;
 
@@ -222,7 +223,7 @@ function applyThreshold(ctx: CanvasRenderingContext2D, width: number, height: nu
 
 type FitLines = (ctx: CanvasRenderingContext2D, maxWidth: number, maxHeight: number) => FittedLine[];
 
-async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm: number, maxTitleLines: 1 | 2 = 2, dotPx = 0): Promise<string> {
+async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm: number, maxTitleLines: 1 | 2 = 2, dotPx = 0, icon: HTMLImageElement | null = null): Promise<string> {
   const height = LABEL_HEIGHT;
   const maxWidth = Math.max(mmToPx(Math.max(maxLengthMm, 30)), height + 40);
 
@@ -233,8 +234,9 @@ async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm:
   const qrImg = await renderQr(qrUrl, height - 4);
   const qrX = 2;
   const textX = qrX + qrImg.width + 8;
-  const dotSpace = dotPx ? dotPx + 10 : 0;
-  const textWidth = maxWidth - textX - 6 - dotSpace;
+  const markPx = dotPx || (icon ? ICON_PX : 0);
+  const markSpace = markPx ? markPx + 10 : 0;
+  const textWidth = maxWidth - textX - 6 - markSpace;
 
   // Phase 1: Zeilen gegen die maximal verfügbare Breite einpassen und messen.
   let fitted = typeof lines === 'function'
@@ -255,7 +257,7 @@ async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm:
   // Ohne Textzeilen (nur QR) wird es minimal: QR + Rand.
   const width = fitted.length === 0
     ? qrImg.width + 8
-    : Math.min(maxWidth, Math.ceil(textX + actualTextWidth + 8 + dotSpace));
+    : Math.min(maxWidth, Math.ceil(textX + actualTextWidth + 8 + markSpace));
 
   // Phase 2: Canvas final dimensionieren (setzt den Kontext zurück) und zeichnen.
   canvas.width = width;
@@ -278,6 +280,9 @@ async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm:
     ctx.beginPath();
     ctx.arc(width - 4 - dotPx / 2, height / 2, dotPx / 2, 0, 2 * Math.PI);
     ctx.fill();
+  } else if (icon && fitted.length > 0) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(icon, width - 4 - ICON_PX, (height - ICON_PX) / 2, ICON_PX, ICON_PX);
   }
 
   applyThreshold(ctx, width, height);
@@ -287,7 +292,7 @@ async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm:
 // 🏷️ Item-Etikett: QR -> /item/{id}, daneben Grösse, Name und Tags. Bewusst
 // kompakt –
 // ohne Lagerort-Code und ohne Eigentümer (steht alles in der App hinterm QR).
-// Bei Schrauben, Dübeln usw. rechts ein Punkt im echten Durchmesser.
+// Bei Schrauben, Dübeln usw. rechts ein Punkt im echten Durchmesser, sonst das Symbol.
 // withText=false druckt nur den QR-Code (minimales Tape).
 export async function renderLabelToPng(
   item: LabelItem,
@@ -297,12 +302,20 @@ export async function renderLabelToPng(
   withText: boolean = true,
   tape: string = 'W24'
 ): Promise<string> {
+  const dotPx = withText ? diameterDotPx(labelDiameter(item), tape) : 0;
+  const svg = withText && !dotPx ? item.labelIcon?.svg : '';
+  // Feste Grösse setzen, sonst rastert der Browser mit 1em und es wird unscharf
+  const icon = svg
+    ? await loadImage(svgDataUrl(svg.replace(/^<svg([^>]*)>/, (_, attrs: string) =>
+        `<svg${attrs.replace(/\s(?:width|height)="[^"]*"/g, '')} width="${ICON_PX}" height="${ICON_PX}">`))).catch(() => null)
+    : null;
   return renderLabel(
     buildItemLabelUrl(origin, item.id),
     withText ? (ctx, width, height) => fitItemLines(ctx, item, width, height) : [],
     maxLengthMm,
     2,
-    withText ? diameterDotPx(labelDiameter(item), tape) : 0
+    dotPx,
+    icon
   );
 }
 

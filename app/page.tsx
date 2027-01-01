@@ -8,6 +8,8 @@ import { useRouter } from 'next/navigation';
 import QRCode from 'react-qr-code';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { tryPrintNative } from '../lib/brotherPrint';
+import { withLabelIcons } from '../lib/labelIcons';
+import { svgDataUrl } from '../lib/labelText';
 import LabelLines from '../components/LabelLines';
 import { getStockMode, getStockLevel, nextStockLevel, isLowStock, isListedInInventory, updateForLevel, updateForQuantity, STOCK_LEVELS } from '../lib/stock';
 import { resolveCategories } from '../lib/categories';
@@ -52,6 +54,7 @@ export default function Dashboard() {
   const [brotherPrinter, setBrotherPrinter] = useState<any>(null);
   const [preferredShops, setPreferredShops] = useState<string[]>(['galaxus']);
   const [customShops, setCustomShops] = useState<{ urlPattern: string }[]>([]);
+  const [isPreparingLabels, setIsPreparingLabels] = useState(false);
   const [printItems, setPrintItems] = useState<any[]>([]);
   const [showQuick, setShowQuick] = useState(false);
   const [notice, setNotice] = useState<{ text: string; undo?: () => void } | null>(null);
@@ -336,17 +339,24 @@ export default function Dashboard() {
   // Sonst (PC/iPhone-Browser): window.print() (ein Label pro Tape-Abschnitt).
   const handlePrintLabels = async () => {
     const selected = items.filter(i => selectedItemIds.has(i.id));
-    if (selected.length === 0) return;
+    if (selected.length === 0 || !workspaceId || isPreparingLabels) return;
 
+    setIsPreparingLabels(true);
+    const labels = await withLabelIcons(workspaceId, selected.map(i => ({ id: i.id, name: i.name, tags: i.tags, category: i.category, attributes: i.attributes, labelIcon: i.labelIcon })));
+    setItems(current => current.map(i => {
+      const label = labels.find(l => l.id === i.id);
+      return label ? { ...i, labelIcon: label.labelIcon } : i;
+    }));
+    setIsPreparingLabels(false);
     const handled = await tryPrintNative(
-      selected.map(i => ({ id: i.id, name: i.name, tags: i.tags, category: i.category, attributes: i.attributes })),
+      labels,
       ownerName,
       brotherPrinter,
       window.location.origin
     );
     if (handled) return;
 
-    setPrintItems(selected);
+    setPrintItems(labels);
     setTimeout(() => { window.print(); }, 300);
   };
 
@@ -1027,7 +1037,7 @@ export default function Dashboard() {
                 <button onClick={() => setBulkAction('category')} className="flex-1 sm:flex-none bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold py-2.5 px-3 rounded-lg border border-slate-600 transition">🏷️ Typ</button>
                 <button onClick={() => setBulkAction('addTag')} className="flex-1 sm:flex-none bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold py-2.5 px-3 rounded-lg border border-slate-600 transition">➕ Tag</button>
                 <button onClick={() => setBulkAction('removeTag')} className="flex-1 sm:flex-none bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold py-2.5 px-3 rounded-lg border border-slate-600 transition">➖ Tag</button>
-                <button onClick={handlePrintLabels} className="flex-1 sm:flex-none bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold py-2.5 px-3 rounded-lg border border-slate-600 transition">🏷️ Etiketten</button>
+                <button onClick={handlePrintLabels} disabled={isPreparingLabels} className="flex-1 sm:flex-none bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold py-2.5 px-3 rounded-lg border border-slate-600 transition">{isPreparingLabels ? "⏳" : "🏷️"} Etiketten</button>
                 <button onClick={() => setBulkAction('delete')} className="bg-red-900/50 hover:bg-red-800 text-red-400 hover:text-white text-xs font-bold py-2.5 px-3 rounded-lg border border-red-900/50 transition">🗑️</button>
               </div>
             )}
@@ -1110,6 +1120,7 @@ export default function Dashboard() {
           <div className="text-left min-w-0">
             <LabelLines item={it} />
           </div>
+          {it.labelIcon?.svg && <img src={svgDataUrl(it.labelIcon.svg)} alt="" style={{ width: '12mm', height: '12mm' }} />}
         </div>
       ))}
     </div>

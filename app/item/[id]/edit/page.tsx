@@ -10,6 +10,8 @@ import { resolveCategories, type CategoryConfig } from '../../../../lib/categori
 import { compressImage } from '../../../../lib/image';
 import { getStockLevel, getStockMode } from '../../../../lib/stock';
 import { useWorkspace } from '../../../../context/WorkspaceContext';
+import LabelIconPicker from '../../../../components/LabelIconPicker';
+import { labelDiameter, type LabelIcon } from '../../../../lib/labelText';
 import { CategoryTags, EMPTY_STOCK, LocationSelect, StockFields, stockToFields, type StockValue } from '../../../../components/ItemFields';
 
 const LABEL = 'block text-[11px] font-bold text-slate-500 uppercase mb-1';
@@ -34,6 +36,7 @@ export default function EditItem({ params }: { params: Promise<{ id: string }> }
   const [tags, setTags] = useState<string[]>([]);
   const [attributes, setAttributes] = useState<Record<string, string>>({});
   const [stock, setStock] = useState<StockValue>(EMPTY_STOCK);
+  const [labelIcon, setLabelIcon] = useState<LabelIcon | null>(null);
   const [onShoppingList, setOnShoppingList] = useState(false);
 
   const [showWarranty, setShowWarranty] = useState(false);
@@ -78,6 +81,7 @@ export default function EditItem({ params }: { params: Promise<{ id: string }> }
         quantity: String(data.quantity ?? 1),
         minQuantity: data.minQuantity != null ? String(data.minQuantity) : '',
       });
+      setLabelIcon(data.labelIcon || null);
       setOnShoppingList(!!data.onShoppingList);
       setPrice(data.price ? String(data.price) : '');
       setPurchaseDate(data.purchaseDate || '');
@@ -143,6 +147,7 @@ export default function EditItem({ params }: { params: Promise<{ id: string }> }
         tagX,
         tagY,
         attributes,
+        ...(labelIcon ? { labelIcon } : {}),
         shoppingOnly: false,
         price: showWarranty ? Number(price) || null : null,
         purchaseDate: showWarranty ? purchaseDate || null : null,
@@ -172,6 +177,7 @@ export default function EditItem({ params }: { params: Promise<{ id: string }> }
     }
   };
 
+  const categoryName = categories.find((c) => c.id === categoryId)?.name || '';
   const selectedLoc = locations.find((l) => l.id === locationId);
 
   if (status !== 'ready' || !workspaceId) {
@@ -249,6 +255,10 @@ export default function EditItem({ params }: { params: Promise<{ id: string }> }
             onTags={setTags}
             onAttributes={setAttributes}
           />
+
+          {!labelDiameter({ id, name, tags, category: categoryName, attributes }) && (
+            <LabelIconPicker value={labelIcon} item={{ name, tags, category: categoryName }} onChange={setLabelIcon} />
+          )}
 
           <StockFields value={stock} onChange={setStock} />
 

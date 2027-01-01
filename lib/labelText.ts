@@ -2,12 +2,18 @@
 // der Grösse, sie steht darum gross und allein. Werkzeug zeigt Name und Tags.
 import { normalize } from './search';
 
+// icon leer = bewusst ohne. auto = von der App gewählt, für den Namen in name.
+export type LabelIcon = { icon: string; svg: string; name: string; auto: boolean };
+
+export const svgDataUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+
 export type LabelItem = {
   id: string;
   name?: string;
   tags?: string[];
   category?: string;
   attributes?: Record<string, string>;
+  labelIcon?: LabelIcon;
 };
 
 export type LabelText = { size: string; name: string; tags: string[] };

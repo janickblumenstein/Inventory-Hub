@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 20
     env:
       NEXT_PUBLIC_FIREBASE_EMULATOR: '1'
-      NEXT_PUBLIC_LOGIN: google
+      NEXT_PUBLIC_LOGIN: google,mail
       SHEDSYNC_OWNERS: alt-hq=anna@example.com
     steps:
       - uses: actions/checkout@v4

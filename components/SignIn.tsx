@@ -3,6 +3,8 @@
 import { useState } from 'react';
 import type { User } from 'firebase/auth';
 import { signInProblem, signInWithGoogle, signOutUser } from '../lib/auth';
+import { MAIL_LOGIN } from '../lib/login';
+import MailSignIn from './MailSignIn';
 import { foundWorkspace, type Workspace } from '../lib/workspaces';
 
 type Props = { loading: boolean; user: User | null; workspaces: Workspace[]; failed: boolean; onOpen: (id: string) => void; onReload: () => Promise<void> };
@@ -40,6 +42,7 @@ export default function SignIn({ loading, user, workspaces, failed, onOpen, onRe
             <button type="button" disabled={busy} onClick={() => run(signInWithGoogle, signInProblem)} className={PRIMARY}>
               {busy ? 'Einen Moment…' : 'Mit Google anmelden'}
             </button>
+            {MAIL_LOGIN && <MailSignIn />}
           </>
         )}
 

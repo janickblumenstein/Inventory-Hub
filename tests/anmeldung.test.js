@@ -320,6 +320,63 @@ test('Oberfläche: KI per Anmeldung verbinden', async () => {
   }
 });
 
+// Der Auth-Emulator verschickt nichts, sondern hält die Links bereit.
+async function mailLink(mail) {
+  const { oobCodes } = await (await fetch(`http://127.0.0.1:9099/emulator/v1/projects/${PROJECT}/oobCodes`)).json();
+  return oobCodes.filter((c) => c.email === mail && c.requestType === 'EMAIL_SIGNIN').at(-1).oobLink;
+}
+
+test('Oberfläche: per Mail-Link anmelden, öffnen, einfügen, anderes Gerät', async () => {
+  const DORA = 'dora@example.org';
+  await seed((d) => setDoc(doc(d, 'workspaces/mail-hq'), { owner: ANNA, members: [ANNA, DORA] }));
+  const browser = await chromium.launch();
+  const device = async () => (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  const request = async (page) => {
+    await page.goto(`${APP}/settings`);
+    await page.getByLabel('Mailadresse').fill('Dora@Example.org');
+    await page.getByRole('button', { name: 'Link schicken' }).click();
+    await page.getByText('Wir haben einen Link an').waitFor();
+    return mailLink(DORA);
+  };
+  const open = (page) => page.getByRole('button', { name: 'mail-hq', exact: true }).click();
+  let page;
+  try {
+    page = await device();
+    const link = await request(page);
+    await page.screenshot({ path: 'mail-link.png', fullPage: true });
+    await page.goto(link);
+    await open(page);
+    await page.getByRole('button', { name: /dora@example.org abmelden/ }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('oobCode'), null);
+    await page.reload();
+    await page.getByRole('button', { name: /dora@example.org abmelden/ }).waitFor();
+
+    page = await device();
+    await page.goto(link);
+    await page.getByLabel('Mailadresse').fill(DORA);
+    await page.getByRole('button', { name: 'Anmelden', exact: true }).click();
+    await page.getByText('abgelaufen oder wurde schon benutzt').waitFor();
+
+    page = await device();
+    const pasted = await request(page);
+    await page.getByLabel('Link aus der Mail').fill(pasted);
+    await page.getByRole('button', { name: 'Anmelden', exact: true }).click();
+    await open(page);
+
+    const fresh = await request(await device());
+    page = await device();
+    await page.goto(fresh);
+    await page.getByLabel('Mailadresse').fill(DORA);
+    await page.getByRole('button', { name: 'Anmelden', exact: true }).click();
+    await open(page);
+  } catch (e) {
+    console.log('Seite:', page.url(), await page.locator('body').innerText());
+    throw e;
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Oberfläche: anmelden, öffnen, einladen, Schlüssel erstellen, abmelden', async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage();
@@ -332,7 +389,7 @@ test('Oberfläche: anmelden, öffnen, einladen, Schlüssel erstellen, abmelden',
     await popup.waitForLoadState('load');
     await popup.getByText(ANNA).first().click();
     await page.getByRole('button', { name: 'alt-hq', exact: true }).click();
-    await page.getByLabel('Google-Adresse').fill('Dora@Example.com');
+    await page.getByLabel('Mailadresse').fill('Dora@Example.com');
     await page.getByRole('button', { name: 'Einladen' }).click();
     await page.getByText('dora@example.com ist eingeladen').waitFor();
     await page.getByRole('button', { name: 'Eigenen Schlüssel erstellen' }).click();

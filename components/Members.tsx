@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { mailOf, signOutUser } from '../lib/auth';
+import { MAIL_LOGIN } from '../lib/login';
 import { inviteMember, removeMember } from '../lib/workspaces';
 
 export default function Members() {
@@ -42,7 +43,7 @@ export default function Members() {
       </ul>
       {isOwner ? (
         <form onSubmit={invite} className="mt-4 flex gap-2">
-          <input type="email" required aria-label="Google-Adresse" placeholder="Google-Adresse" value={mail} onChange={(e) => setMail(e.target.value)} className="flex-1 min-w-0 p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-800 outline-none focus:border-orange-500" />
+          <input type="email" required aria-label={MAIL_LOGIN ? 'Mailadresse' : 'Google-Adresse'} placeholder={MAIL_LOGIN ? 'Mailadresse' : 'Google-Adresse'} value={mail} onChange={(e) => setMail(e.target.value)} className="flex-1 min-w-0 p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-800 outline-none focus:border-orange-500" />
           <button type="submit" disabled={busy} className="shrink-0 bg-slate-800 text-white text-sm font-bold px-4 rounded-xl disabled:opacity-50">Einladen</button>
         </form>
       ) : <p className="mt-3 text-xs text-slate-500">Einladen kann nur der Besitzer.</p>}

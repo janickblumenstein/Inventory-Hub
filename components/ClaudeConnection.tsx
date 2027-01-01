@@ -8,7 +8,7 @@ import { mailOf } from '../lib/auth';
 import { LOGIN_REQUIRED } from '../lib/login';
 import { useWorkspace } from '../context/WorkspaceContext';
 
-type PersonalKey = { id: string; person: string; createdAt: string };
+type PersonalKey = { id: string; person: string; createdAt: string; app?: string };
 
 function CopyRow({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
@@ -25,6 +25,40 @@ function CopyRow({ label, value }: { label: string; value: string }) {
           {copied ? '✓' : 'Kopieren'}
         </button>
       </div>
+    </div>
+  );
+}
+
+// Mit eingeschalteter Anmeldung reicht die Adresse, die KI führt dann zur Zustimmung.
+function ConnectGuide() {
+  const box = 'border border-slate-200 rounded-xl px-4 py-3 text-sm text-slate-700';
+  const title = 'font-bold text-slate-800 cursor-pointer';
+  const steps = 'mt-2 list-decimal pl-5 space-y-1';
+  return (
+    <div className="mt-4 space-y-3">
+      <CopyRow label="Adresse für Deine KI" value={`${window.location.origin}/api/claude`} />
+      <details className={box}>
+        <summary className={title}>Claude</summary>
+        <ol className={steps}>
+          <li>Am PC <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener noreferrer" className="text-orange-700 underline">claude.ai → Connectors</a> öffnen, „Add custom connector“ wählen.</li>
+          <li>Name „ShedSync“ und die Adresse eintragen, als Anmeldung OAuth.</li>
+          <li>Verbinden, hier anmelden und zustimmen.</li>
+        </ol>
+      </details>
+      <details className={box}>
+        <summary className={title}>ChatGPT</summary>
+        <ol className={steps}>
+          <li>Am PC chatgpt.com öffnen und in den Einstellungen den Bereich für Apps oder Connectors suchen.</li>
+          <li>Eine eigene App mit MCP-Adresse hinzufügen, als Anmeldung OAuth wählen.</li>
+          <li>Verbinden, hier anmelden und zustimmen.</li>
+        </ol>
+        <p className="mt-2 text-slate-500">Ob das geht und ob ChatGPT auch ändern darf, hängt von Deinem ChatGPT-Abo ab.</p>
+      </details>
+      <details className={box}>
+        <summary className={title}>Gemini</summary>
+        <p className="mt-2">Google bietet eigene Verbindungen in der Gemini-App erst in den USA an (Stand Januar 2027). Dort wird die Adresse unter „Connected Apps“ eingetragen.</p>
+      </details>
+      <p className="text-xs text-slate-500">Nimmt Deine KI nur einen Schlüssel an, erstell ihn unten.</p>
     </div>
   );
 }
@@ -86,13 +120,16 @@ export default function ClaudeConnection({ workspaceId }: { workspaceId: string 
 
   return (
     <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 mb-8">
-      <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-1">💬 Mit Claude sprechen</h2>
-      <p className="text-sm text-slate-600">Lauf durch die Werkstatt, erzähl in der Claude-App, was wo liegt, und Claude trägt es hier ein. Fragen gehen auch: „Wo ist die Flex?“</p>
+      <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-1">💬 Deine KI verbinden</h2>
+      <p className="text-sm text-slate-600">Lauf durch die Werkstatt, erzähl Deiner KI, was wo liegt, und sie trägt es hier ein. Fragen gehen auch: „Wo ist die Flex?“</p>
+
+      {LOGIN_REQUIRED && <ConnectGuide />}
 
       {key && (
         <div className="mt-4 space-y-3">
           <CopyRow label="Adresse" value={`${window.location.origin}/api/claude`} />
           <CopyRow label="API-Schlüssel (wird nur jetzt angezeigt)" value={key} />
+          <p className="text-sm text-slate-700">So trägst Du beides in Claude ein. Andere KI-Programme nehmen den Schlüssel als „Authorization: Bearer“.</p>
           <ol className="text-sm text-slate-700 list-decimal pl-5 space-y-1">
             <li>Am PC <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener noreferrer" className="text-orange-700 underline">claude.ai → Connectors</a> öffnen, „Add custom connector“ wählen.</li>
             <li>Name „ShedSync“ und die Adresse eintragen, weiter.</li>
@@ -114,7 +151,7 @@ export default function ClaudeConnection({ workspaceId }: { workspaceId: string 
             )}
             {keys.map((k) => (
               <li key={k.id} className="flex items-center justify-between gap-3 py-2">
-                <span className="min-w-0 break-all">{k.person}, vom {new Date(k.createdAt).toLocaleDateString('de-CH')}</span>
+                <span className="min-w-0 break-all">{k.app ? `${k.app}, ` : 'Schlüssel, '}{k.person}, vom {new Date(k.createdAt).toLocaleDateString('de-CH')}</span>
                 {(isOwner || k.person === me) && <button type="button" onClick={() => removePersonal(k)} disabled={busy} className="shrink-0 font-bold text-red-700 px-2 py-2">Löschen</button>}
               </li>
             ))}

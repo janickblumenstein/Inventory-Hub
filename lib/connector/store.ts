@@ -39,6 +39,25 @@ export async function accessForKey(key: string): Promise<Access | null> {
   return typeof stored === 'string' && safeEqual(stored, hash) ? { workspaceId: match[1], person: '' } : null;
 }
 
+export async function isMember(workspaceId: string, person: string): Promise<boolean> {
+  await signInServer(app);
+  const members = (await getDoc(doc(db, 'workspaces', workspaceId))).data()?.members;
+  return Array.isArray(members) && members.includes(person);
+}
+
+// Speichert den Schlüssel eines per Anmeldung verbundenen KI-Programms, jeden nur einmal.
+export async function saveAppKey(grant: { key: string; workspaceId: string; person: string; app: string }): Promise<boolean> {
+  await signInServer(app);
+  const workspace = doc(db, 'workspaces', grant.workspaceId);
+  const ref = doc(workspace, 'keys', await hashKey(grant.key));
+  return runTransaction(db, async (t) => {
+    const members = (await t.get(workspace)).data()?.members;
+    if (!Array.isArray(members) || !members.includes(grant.person) || (await t.get(ref)).exists()) return false;
+    t.set(ref, { person: grant.person, app: grant.app, createdAt: new Date().toISOString() });
+    return true;
+  });
+}
+
 // Werkstätten von vor der Anmeldung haben Daten, aber keinen Besitzer. Ihn legt
 // SHEDSYNC_OWNERS fest ("name=adresse, name=adresse"), damit niemand sonst sie übernimmt.
 const isDesignatedOwner = (id: string, mail: string) => (process.env.SHEDSYNC_OWNERS || '').split(',')

@@ -40,9 +40,10 @@ service cloud.firestore {
 
       match /keys/{hash} {
         allow read: if server() || member(id);
-        allow create: if member(id)
+        // Der Server trägt KI-Programme ein, die sich per Anmeldung verbunden haben.
+        allow create: if server() || (member(id)
           && request.resource.data.keys().hasOnly(['person', 'createdAt'])
-          && request.resource.data.person == mail();
+          && request.resource.data.person == mail());
         allow delete: if member(id) && (resource.data.person == mail() || owner(id));
       }
 

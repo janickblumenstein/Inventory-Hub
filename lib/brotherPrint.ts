@@ -163,7 +163,7 @@ export async function tryPrintNative(
     await setPrinterAsync(plugin, cfg, copies);
     const lengthMm = cfg.labelLengthMm || DEFAULT_LABEL_LENGTH_MM;
     for (const item of items) {
-      const encodedImage = await renderLabelToPng(item, ownerName, origin, lengthMm, cfg.textOnLabel !== false);
+      const encodedImage = await renderLabelToPng(item, ownerName, origin, lengthMm, cfg.textOnLabel !== false, cfg.labelName || 'W24');
       await printImageAsync(plugin, encodedImage);
     }
   } catch (e) {

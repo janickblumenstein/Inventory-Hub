@@ -8,7 +8,7 @@
 // - QR mit Ruhezone (weißer Rand) und ganzzahligen Modul-Pixeln -> scannbar.
 // - Am Ende ein harter Schwarz/Weiß-Threshold: Thermodrucker können kein Grau.
 import QRCode from 'qrcode';
-import { labelText, type LabelItem } from './labelText';
+import { labelText, labelDiameter, type LabelItem } from './labelText';
 
 export type { LabelItem };
 
@@ -28,6 +28,19 @@ export type LabelLoan = {
 const DPI = 180;
 const LABEL_HEIGHT = 128;          // druckbare Höhe auf 24-mm-Tape
 export const DEFAULT_LABEL_LENGTH_MM = 60;
+
+// Druckpunkte je Bandbreite. Der Drucker skaliert das Bild auf die Bandhöhe;
+// für echte Millimeter muss man das herausrechnen.
+const TAPE_DOTS: Record<string, number> = { W3_5: 24, W6: 32, W9: 50, W12: 70, W18: 112, W24: 128 };
+
+// Punkt in Originalgrösse: Durchmesser in Bildpixeln, 0 = passt nicht aufs Band
+// oder Bandbreite unbekannt (lieber kein Punkt als ein falscher).
+export function diameterDotPx(diameterMm: number | null, tape: string): number {
+  const dots = TAPE_DOTS[tape.trim().toUpperCase()];
+  if (!diameterMm || !dots) return 0;
+  const px = Math.round((diameterMm / 25.4) * DPI * (LABEL_HEIGHT / dots));
+  return px <= LABEL_HEIGHT - 4 ? px : 0;
+}
 
 export function buildItemLabelUrl(origin: string, itemId: string): string {
   return `${origin}/item/${itemId}`;
@@ -209,7 +222,7 @@ function applyThreshold(ctx: CanvasRenderingContext2D, width: number, height: nu
 
 type FitLines = (ctx: CanvasRenderingContext2D, maxWidth: number, maxHeight: number) => FittedLine[];
 
-async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm: number, maxTitleLines: 1 | 2 = 2): Promise<string> {
+async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm: number, maxTitleLines: 1 | 2 = 2, dotPx = 0): Promise<string> {
   const height = LABEL_HEIGHT;
   const maxWidth = Math.max(mmToPx(Math.max(maxLengthMm, 30)), height + 40);
 
@@ -220,15 +233,17 @@ async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm:
   const qrImg = await renderQr(qrUrl, height - 4);
   const qrX = 2;
   const textX = qrX + qrImg.width + 8;
+  const dotSpace = dotPx ? dotPx + 10 : 0;
+  const textWidth = maxWidth - textX - 6 - dotSpace;
 
   // Phase 1: Zeilen gegen die maximal verfügbare Breite einpassen und messen.
   let fitted = typeof lines === 'function'
-    ? lines(ctx, maxWidth - textX - 6, height - 4)
-    : fitLines(ctx, lines, maxWidth - textX - 6, maxTitleLines);
+    ? lines(ctx, textWidth, height - 4)
+    : fitLines(ctx, lines, textWidth, maxTitleLines);
   // Passt es in der Höhe nicht (z.B. 2-zeiliger Titel + viele Infozeilen),
   // den Titel auf eine Zeile reduzieren.
   if (typeof lines !== 'function' && fitted.reduce((s, l) => s + l.h, 0) > height - 2 && maxTitleLines === 2) {
-    fitted = fitLines(ctx, lines, maxWidth - textX - 6, 1);
+    fitted = fitLines(ctx, lines, textWidth, 1);
   }
   let actualTextWidth = 0;
   for (const line of fitted) {
@@ -240,7 +255,7 @@ async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm:
   // Ohne Textzeilen (nur QR) wird es minimal: QR + Rand.
   const width = fitted.length === 0
     ? qrImg.width + 8
-    : Math.min(maxWidth, Math.ceil(textX + actualTextWidth + 8));
+    : Math.min(maxWidth, Math.ceil(textX + actualTextWidth + 8 + dotSpace));
 
   // Phase 2: Canvas final dimensionieren (setzt den Kontext zurück) und zeichnen.
   canvas.width = width;
@@ -259,6 +274,11 @@ async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm:
     ctx.fillText(line.text, textX, y + line.h / 2);
     y += line.h;
   }
+  if (dotPx && fitted.length > 0) {
+    ctx.beginPath();
+    ctx.arc(width - 4 - dotPx / 2, height / 2, dotPx / 2, 0, 2 * Math.PI);
+    ctx.fill();
+  }
 
   applyThreshold(ctx, width, height);
   return canvas.toDataURL('image/png').split(',')[1];
@@ -267,18 +287,22 @@ async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm:
 // 🏷️ Item-Etikett: QR -> /item/{id}, daneben Grösse, Name und Tags. Bewusst
 // kompakt –
 // ohne Lagerort-Code und ohne Eigentümer (steht alles in der App hinterm QR).
+// Bei Schrauben, Dübeln usw. rechts ein Punkt im echten Durchmesser.
 // withText=false druckt nur den QR-Code (minimales Tape).
 export async function renderLabelToPng(
   item: LabelItem,
   _ownerName: string,
   origin: string,
   maxLengthMm: number = DEFAULT_LABEL_LENGTH_MM,
-  withText: boolean = true
+  withText: boolean = true,
+  tape: string = 'W24'
 ): Promise<string> {
   return renderLabel(
     buildItemLabelUrl(origin, item.id),
     withText ? (ctx, width, height) => fitItemLines(ctx, item, width, height) : [],
-    maxLengthMm
+    maxLengthMm,
+    2,
+    withText ? diameterDotPx(labelDiameter(item), tape) : 0
   );
 }
 

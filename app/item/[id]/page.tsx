@@ -372,6 +372,17 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
                   ))}
                 </div>
 
+                {Object.values(item.attributes || {}).some(Boolean) && (
+                  <dl className="flex flex-wrap gap-x-6 gap-y-2 mb-4">
+                    {Object.entries(item.attributes as Record<string, string>).filter(([, value]) => value).map(([field, value]) => (
+                      <div key={field}>
+                        <dt className="text-xs text-slate-500">{field}</dt>
+                        <dd className="text-lg font-bold text-slate-900 leading-tight">{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+
                 {/* SHOP LINK / SCHNELLSUCHE */}
                 <div className="w-full mt-auto pt-4 border-t border-slate-100">
                   {item.productUrl ? (

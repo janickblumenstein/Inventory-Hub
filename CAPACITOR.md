@@ -138,6 +138,13 @@ korrekt vorbelegt:
 Dann **Speichern**. Danach drucken **🖨️ Etikett** (Item-Detail) und
 **🏷️ Etiketten** (Sammeldruck im Auswahlmodus) direkt per Bluetooth.
 
+## 6. QR-Codes direkt in der App öffnen
+
+Damit die Handykamera Etiketten in der App statt im Browser öffnet, einmal pro
+Handy erlauben: Android-Einstellungen → *Apps → ShedSync → Standardmässig öffnen* →
+*Unterstützte Links öffnen* einschalten und unter *Link hinzufügen*
+`shedsync.vercel.app` ankreuzen. (Die Namen weichen je nach Hersteller leicht ab.)
+
 ---
 
 ## Wie es zusammenspielt

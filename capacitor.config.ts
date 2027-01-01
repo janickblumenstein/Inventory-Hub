@@ -1,3 +1,4 @@
+/// <reference types="@capacitor-firebase/authentication" />
 import type { CapacitorConfig } from '@capacitor/cli';
 
 // Server-Modus: Die native App ist eine dünne Hülle, die die gehostete
@@ -11,6 +12,10 @@ const config: CapacitorConfig = {
   server: {
     url: 'https://shedsync.vercel.app',
     cleartext: false,
+  },
+  plugins: {
+    // Google-Anmeldung: nativ anmelden, die Sitzung führt die Web-App.
+    FirebaseAuthentication: { skipNativeAuth: true, providers: ['google.com'] },
   },
 };
 

@@ -2,6 +2,8 @@ import './globals.css'
 import type { Metadata, Viewport } from 'next'
 import { Inter } from 'next/font/google'
 import { WorkspaceProvider } from '../context/WorkspaceContext' // <--- NEU
+import WorkspaceGate from '../components/WorkspaceGate'
+import LinkHandler from '../components/LinkHandler'
 import BackButtonHandler from '../components/BackButtonHandler'
 
 const inter = Inter({ subsets: ['latin'] })
@@ -27,7 +29,8 @@ export default function RootLayout({
         {/* NEU: Der Wächter umschließt die gesamte App */}
         <WorkspaceProvider>
           <BackButtonHandler />
-          {children}
+          <LinkHandler />
+          <WorkspaceGate>{children}</WorkspaceGate>
         </WorkspaceProvider>
       </body>
     </html>

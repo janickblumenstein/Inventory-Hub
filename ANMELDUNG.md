@@ -8,7 +8,7 @@ zuletzt, sonst sperrst Du Dich aus.
 
 [Firebase-Konsole](https://console.firebase.google.com/project/werkstatt-hub/authentication) → *Authentication*:
 
-1. *Sign-in method* → **Google** aktivieren. Keine andere Methode aktivieren.
+1. *Sign-in method* → **Google** aktivieren. Andere Methoden nur für den Mail-Link, siehe unten.
 2. *Settings → Authorized domains* → `shedsync.vercel.app` hinzufügen.
 
 ## 2. Firebase: Dienstschlüssel erstellen
@@ -69,6 +69,18 @@ Erst jetzt ist das Inventar geschützt.
    gemeinsamen Schlüssel löschen.
 
 Schon vorhandene Fotos bleiben über ihren langen, geheimen Link abrufbar.
+
+## Zusätzlich: Anmelden per Mail-Link
+
+Für Leute ohne Google-Konto. Zuerst die Google-Anmeldung fertig einrichten, dann:
+
+1. Firebase-Konsole → *Authentication → Sign-in method* → **E-Mail/Passwort**
+   aktivieren und darin **E-Mail-Link (Anmeldung ohne Passwort)** einschalten.
+2. In Vercel `NEXT_PUBLIC_LOGIN` auf `google,mail` ändern und neu deployen.
+
+Firebase begrenzt, wie viele solche Mails pro Tag rausgehen, im Gratis-Tarif sehr
+knapp. Auf dem gleichen Gerät bleibt man angemeldet, der Link ist also selten nötig.
+In der Android-App wird der Link aus der Mail kopiert und eingefügt.
 
 ## Andere KI
 

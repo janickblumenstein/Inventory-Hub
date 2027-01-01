@@ -299,6 +299,7 @@ export default function SettingsPage() {
               <input type="text" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="z.B. ShedSync HQ oder Janick" className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl outline-none font-medium text-slate-800 focus:border-orange-500 transition" />
             </div>
           </div>
+          <p className="text-sm text-slate-600 mt-4">Name der Werkstatt (zum Anmelden auf anderen Geräten): <strong className="text-slate-900 select-all">{workspaceId}</strong></p>
         </div>
 
         {/* 🖨️ ETIKETTENDRUCKER */}

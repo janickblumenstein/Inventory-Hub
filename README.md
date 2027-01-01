@@ -45,12 +45,13 @@ In Vercel unter *Settings → Environment Variables* eintragen und neu deployen:
 | `AI_ACCESS_CODE` | frei gewählter Code, der danach in der App unter *Einstellungen → Bilderkennung* eingetragen wird |
 | `GEMINI_MODEL` | optional, Standard `gemini-3.8-flash` |
 
-## Mit Claude sprechen
+## Eigene KI verbinden
 
-`/api/claude` ist ein MCP-Server, über den die Claude-App das Inventar lesen und
-ergänzen kann. Eingerichtet wird er in der App unter *Einstellungen → Mit Claude
-sprechen*; in der Datenbank liegt nur der Hash des Schlüssels. Die Werkzeuge
-stehen in `lib/connector/server.ts`.
+`/api/claude` ist ein MCP-Server, über den Claude, ChatGPT und andere KI-Programme
+das Inventar lesen und ergänzen können. Eingerichtet wird er in der App unter
+*Einstellungen → Deine KI verbinden*; in der Datenbank liegt nur der Hash des
+Schlüssels. Die Werkzeuge stehen in `lib/connector/server.ts`, die Anmeldung für
+Programme ohne Schlüssel (OAuth, nur mit Google-Anmeldung) in `lib/connector/oauth.ts`.
 
 ## Anmeldung mit Google
 

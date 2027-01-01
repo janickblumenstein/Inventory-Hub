@@ -138,6 +138,93 @@ test('KI-Schlüssel: alter gilt weiter, persönlicher endet mit der Mitgliedscha
   assert.equal((await ask(key)).status, 401);
 });
 
+const CALLBACK = 'https://ki.example.com/callback';
+const post = (path, body, headers = {}) => fetch(`${APP}${path}`, { method: 'POST', headers, body });
+const json = (path, body, headers = {}) => post(path, JSON.stringify(body), { 'Content-Type': 'application/json', ...headers });
+
+async function startOAuth() {
+  const verifier = randomBytes(32).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const registered = await json('/api/oauth/register', { client_name: 'Test-KI', redirect_uris: [CALLBACK] });
+  assert.equal(registered.status, 201);
+  return { verifier, challenge, client: (await registered.json()).client_id };
+}
+const redeem = (code, { client, verifier }, redirect = CALLBACK) =>
+  post('/api/oauth/token', new URLSearchParams({ grant_type: 'authorization_code', code, client_id: client, redirect_uri: redirect, code_verifier: verifier }));
+
+test('OAuth: Wegweiser, Zustimmung und Einlösen', async () => {
+  const refused = await ask('');
+  assert.equal(refused.status, 401);
+  const res = await fetch(`${APP}/api/claude`, { method: 'POST', body: '{}' });
+  const metadata = res.headers.get('www-authenticate').match(/resource_metadata="([^"]+)"/)[1];
+  const resource = await (await fetch(metadata)).json();
+  assert.equal(resource.resource, `${APP}/api/claude`);
+  const server = await (await fetch(`${resource.authorization_servers[0]}/.well-known/oauth-authorization-server`)).json();
+  assert.equal(server.issuer, APP);
+  assert.deepEqual(server.code_challenge_methods_supported, ['S256']);
+
+  for (const bad of ['http://ki.example.com/x', 'javascript:alert(1)', 'https://a.example.com/#x']) {
+    assert.equal((await json('/api/oauth/register', { redirect_uris: [bad] })).status, 400);
+  }
+
+  await seed((d) => setDoc(doc(d, 'workspaces/oauth'), { owner: ANNA, members: [ANNA, BERT] }));
+  const flow = await startOAuth();
+  const approve = async (mail, change = {}) => json('/api/oauth/approve', { workspaceId: 'oauth', client: flow.client, redirect: CALLBACK, challenge: flow.challenge, state: 's1', ...change }, { Authorization: `Bearer ${mail ? await token(mail) : 'falsch'}` });
+  assert.equal((await approve(null)).status, 401);
+  assert.equal((await approve(CARLA)).status, 403);
+  assert.equal((await approve(BERT, { redirect: 'https://fremd.example.com/' })).status, 400);
+  assert.equal((await approve(BERT, { client: `${flow.client}x` })).status, 400);
+
+  const url = new URL((await (await approve(BERT)).json()).redirect);
+  assert.equal(url.origin + url.pathname, CALLBACK);
+  assert.equal(url.searchParams.get('state'), 's1');
+  assert.equal(url.searchParams.get('iss'), APP);
+  const code = url.searchParams.get('code');
+  assert.equal((await redeem(code, { ...flow, verifier: 'falsch' })).status, 400);
+  assert.equal((await redeem(code, flow, 'https://fremd.example.com/')).status, 400);
+  const done = await redeem(code, flow);
+  assert.equal(done.status, 200);
+  const { access_token: key } = await done.json();
+  assert.equal((await redeem(code, flow)).status, 400);
+
+  assert.equal((await ask(key)).status, 200);
+  const keys = await getDocs(collection(db(ANNA), 'workspaces/oauth/keys'));
+  assert.deepEqual(keys.docs.map((k) => [k.id, k.data().person, k.data().app]), [[hash(key), BERT, 'Test-KI']]);
+
+  const late = new URL((await (await approve(BERT)).json()).redirect).searchParams.get('code');
+  await updateDoc(doc(db(ANNA), 'workspaces/oauth'), { members: [ANNA] });
+  assert.equal((await ask(key)).status, 401);
+  assert.equal((await redeem(late, flow)).status, 400);
+});
+
+test('Oberfläche: KI per Anmeldung verbinden', async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.route(`${CALLBACK}**`, (route) => route.fulfill({ body: 'zurück' }));
+    const flow = await startOAuth();
+    await page.goto(`${APP}/verbinden?${new URLSearchParams({ response_type: 'code', client_id: flow.client, redirect_uri: CALLBACK, code_challenge: flow.challenge, code_challenge_method: 'S256', state: 's2' })}`);
+    const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Mit Google anmelden' }).click()]);
+    await popup.waitForLoadState('load');
+    await popup.getByText(ANNA).first().click();
+    await page.getByRole('button', { name: 'alt-hq', exact: true }).click();
+    await page.getByText('„Test-KI“ verbinden?').waitFor();
+    await page.screenshot({ path: 'verbinden.png', fullPage: true });
+    await page.getByRole('button', { name: 'Verbinden', exact: true }).click();
+    await page.waitForURL(`${CALLBACK}**`);
+    const done = await redeem(new URL(page.url()).searchParams.get('code'), flow);
+    assert.equal(done.status, 200);
+    assert.match((await ask((await done.json()).access_token)).body, /Insgesamt 1 Items/);
+    await page.goto(`${APP}/settings`);
+    await page.getByText(/^Test-KI, anna@example.com/).waitFor();
+  } catch (e) {
+    console.log('Seite:', page.url(), await page.locator('body').innerText());
+    throw e;
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Oberfläche: anmelden, öffnen, einladen, Schlüssel erstellen, abmelden', async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage();

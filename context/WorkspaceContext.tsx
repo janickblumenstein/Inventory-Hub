@@ -14,6 +14,7 @@ type WorkspaceContextType = {
   // Nur mit Google-Anmeldung gefüllt
   user: User | null;
   workspace: Workspace | null;
+  workspaces: Workspace[];
   reloadWorkspaces: () => Promise<void>;
 };
 
@@ -73,7 +74,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const reloadWorkspaces = async () => { if (user) await load(user); };
 
   return (
-    <WorkspaceContext.Provider value={{ workspaceId, setWorkspaceId, isLoading, user, workspace, reloadWorkspaces }}>
+    <WorkspaceContext.Provider value={{ workspaceId, setWorkspaceId, isLoading, user, workspace, workspaces, reloadWorkspaces }}>
       {LOGIN_REQUIRED && !workspaceId
         ? <SignIn loading={isLoading} user={user} workspaces={workspaces} failed={failed} onOpen={setWorkspaceId} onReload={reloadWorkspaces} />
         : children}

@@ -72,6 +72,15 @@ Schon vorhandene Fotos bleiben über ihren langen, geheimen Link abrufbar.
 
 ## Andere KI
 
-Jedes Mitglied erstellt unter *Einstellungen → Mit Claude sprechen* einen eigenen
-Schlüssel. Er passt für KI-Programme, die MCP-Server mit API-Schlüssel (Bearer)
-unterstützen. ChatGPT verlangt stattdessen OAuth, das ist noch nicht eingebaut.
+Jedes Mitglied verbindet unter *Einstellungen → Deine KI verbinden* seine eigene KI:
+
+- **Mit Anmeldung (OAuth)**, z.B. ChatGPT und Claude: Adresse in der KI eintragen,
+  anmelden, zustimmen. Das geht erst, wenn Schritt 3 und 5 erledigt sind.
+- **Mit Schlüssel**: für Programme, die einen API-Schlüssel (Bearer) annehmen.
+
+Beides steht danach in der Liste und lässt sich dort löschen. Wer als Mitglied
+entfernt wird, dessen KI verliert den Zugriff sofort.
+
+Waren die Regeln aus Schritt 6 schon veröffentlicht, als OAuth dazukam:
+`firestore.rules` nochmals einfügen, sonst kann der Server die Verbindung nicht
+speichern.

@@ -188,7 +188,7 @@ export async function tryPrintLoanNative(
   try {
     await requestBluetoothPermissions();
     await setPrinterAsync(plugin, cfg, 1);
-    const encodedImage = await renderLoanLabelToPng(item, loan, ownerName, origin, cfg.labelLengthMm || 90);
+    const encodedImage = await renderLoanLabelToPng(item, loan, ownerName, origin, cfg.labelLengthMm || 90, cfg.labelName || 'W24');
     await printImageAsync(plugin, encodedImage);
   } catch (e) {
     console.error('Brother-Druck fehlgeschlagen:', e);
@@ -214,7 +214,7 @@ export async function tryPrintLocationsNative(
     await setPrinterAsync(plugin, cfg, copies);
     const lengthMm = cfg.labelLengthMm || DEFAULT_LABEL_LENGTH_MM;
     for (const loc of locs) {
-      const encodedImage = await renderLocationLabelToPng(loc, ownerName, origin, lengthMm, cfg.textOnLabel !== false);
+      const encodedImage = await renderLocationLabelToPng(loc, ownerName, origin, lengthMm, cfg.textOnLabel !== false, cfg.labelName || 'W24');
       await printImageAsync(plugin, encodedImage);
     }
   } catch (e) {

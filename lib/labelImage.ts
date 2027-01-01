@@ -3,8 +3,12 @@
 // Wichtig für den PT-P710BT (Thermodruck, 180 dpi):
 // - Auf 24-mm-Tape sind exakt 128 Druckpunkte Höhe verfügbar. Wir rendern
 //   GENAU in dieser Auflösung, damit das SDK nicht skaliert (keine Unschärfe).
+// - Das SDK zieht das Bild auf die GANZE Bandbreite (24 mm = 170 Punkte), nicht
+//   auf den druckbaren Teil. Das fertige Bild bekommt darum rundum einen weissen
+//   Rand (addTapeMargins). Ohne ihn wird alles 1,33-mal zu gross und an den
+//   Enden abgeschnitten (am Ausdruck nachgemessen).
 // - Die Etikettenlänge passt sich dem Inhalt an (so kurz wie möglich);
-//   die konfigurierte Länge (Settings) wirkt als Obergrenze.
+//   die konfigurierte Länge (Settings) wirkt als Obergrenze, samt Rand.
 // - QR mit Ruhezone (weißer Rand) und ganzzahligen Modul-Pixeln -> scannbar.
 // - Am Ende ein harter Schwarz/Weiß-Threshold: Thermodrucker können kein Grau.
 import QRCode from 'qrcode';
@@ -26,20 +30,28 @@ export type LabelLoan = {
 };
 
 const DPI = 180;
-const ICON_PX = 96;
+const ICON_PX = 112;
+const END_MARGIN_MM = 2.5;         // so viel bleibt an beiden Enden unbedruckt
+const MAX_DOT_LABEL_MM = 50;       // Etiketten für kleine Schubladen
 const LABEL_HEIGHT = 128;          // druckbare Höhe auf 24-mm-Tape
 export const DEFAULT_LABEL_LENGTH_MM = 60;
 
-// Druckpunkte je Bandbreite. Der Drucker skaliert das Bild auf die Bandhöhe;
-// für echte Millimeter muss man das herausrechnen.
-const TAPE_DOTS: Record<string, number> = { W3_5: 24, W6: 32, W9: 50, W12: 70, W18: 112, W24: 128 };
+// Bandbreite in mm und druckbare Punkte. Auf schmalem Band verkleinert der
+// Drucker das Bild; für echte Millimeter muss man das herausrechnen.
+const TAPES: Record<string, { mm: number; dots: number }> = {
+  W3_5: { mm: 3.5, dots: 24 }, W6: { mm: 6, dots: 32 }, W9: { mm: 9, dots: 50 },
+  W12: { mm: 12, dots: 70 }, W18: { mm: 18, dots: 112 }, W24: { mm: 24, dots: 128 },
+};
+const findTape = (name: string) => TAPES[name.trim().toUpperCase()];
+
+// Bildpixel je gedrucktem Millimeter
+const pxPerMm = (tape: string) => (DPI / 25.4) * (LABEL_HEIGHT / (findTape(tape) ?? TAPES.W24).dots);
 
 // Punkt in Originalgrösse: Durchmesser in Bildpixeln, 0 = passt nicht aufs Band
 // oder Bandbreite unbekannt (lieber kein Punkt als ein falscher).
 export function diameterDotPx(diameterMm: number | null, tape: string): number {
-  const dots = TAPE_DOTS[tape.trim().toUpperCase()];
-  if (!diameterMm || !dots) return 0;
-  const px = Math.round((diameterMm / 25.4) * DPI * (LABEL_HEIGHT / dots));
+  if (!diameterMm || !findTape(tape)) return 0;
+  const px = Math.round(diameterMm * pxPerMm(tape));
   return px <= LABEL_HEIGHT - 4 ? px : 0;
 }
 
@@ -51,8 +63,18 @@ export function buildLocationLabelUrl(origin: string, locationId: string): strin
   return `${origin}/locations/${locationId}`;
 }
 
-function mmToPx(mm: number): number {
-  return Math.round((mm / 25.4) * DPI);
+// Setzt das Etikett in die Mitte des ganzen Bands, siehe Kopfkommentar.
+function addTapeMargins(source: HTMLCanvasElement, tape: string): string {
+  const side = Math.round(END_MARGIN_MM * pxPerMm(tape));
+  const canvas = document.createElement('canvas');
+  canvas.width = source.width + 2 * side;
+  canvas.height = Math.round((findTape(tape) ?? TAPES.W24).mm * pxPerMm(tape));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D-Kontext nicht verfügbar');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(source, side, Math.round((canvas.height - source.height) / 2));
+  return canvas.toDataURL('image/png').split(',')[1];
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -66,9 +88,10 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 
 // QR mit ganzzahligem Modul-Maßstab rendern (scharfe Kanten) und so groß wie
 // möglich innerhalb von maxSize. margin:2 Module Ruhezone ist einkalkuliert.
-async function renderQr(url: string, maxSize: number): Promise<HTMLImageElement> {
-  for (const scale of [5, 4, 3, 2]) {
-    const dataUrl = await QRCode.toDataURL(url, { errorCorrectionLevel: 'M', margin: 2, scale });
+// small: Modul aus 2 statt 3 Punkten und weniger Fehlerkorrektur, rund 8 mm gross.
+async function renderQr(url: string, maxSize: number, small = false): Promise<HTMLImageElement> {
+  for (const scale of small ? [2] : [5, 4, 3, 2]) {
+    const dataUrl = await QRCode.toDataURL(url, { errorCorrectionLevel: small ? 'L' : 'M', margin: 2, scale });
     const img = await loadImage(dataUrl);
     if (img.height <= maxSize) return img;
   }
@@ -97,7 +120,7 @@ function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, 
 // zwei Zeilen umbrechen (Wortgrenzen) statt abzuschneiden.
 function fitTitle(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: 1 | 2): FittedLine[] {
   const family = 'Arial, sans-serif';
-  for (let size = 34; size >= 20; size -= 2) {
+  for (let size = 44; size >= 20; size -= 2) {
     ctx.font = `bold ${size}px ${family}`;
     if (ctx.measureText(text).width <= maxWidth) return [{ text, font: ctx.font, h: size + 6 }];
   }
@@ -131,7 +154,7 @@ function fitLines(ctx: CanvasRenderingContext2D, lines: Line[], maxTextWidth: nu
     .filter(l => l.text.trim() !== '')
     .flatMap(l => {
       if (l.kind === 'title') return fitTitle(ctx, l.text, maxTextWidth, maxTitleLines);
-      if (l.kind === 'mono') return [{ ...fitText(ctx, l.text, maxTextWidth, 22, 14, 'bold', 'monospace'), h: 26 }];
+      if (l.kind === 'mono') return [{ ...fitText(ctx, l.text, maxTextWidth, 28, 14, 'bold', 'monospace'), h: 32 }];
       return [{ ...fitText(ctx, l.text, maxTextWidth, 18, 12, 'normal', 'Arial, sans-serif'), h: 22 }];
     });
 }
@@ -194,8 +217,8 @@ function fitItemLines(ctx: CanvasRenderingContext2D, item: LabelItem, maxWidth: 
   const { size, name, tags } = labelText(item);
   const height = (lines: FittedLine[]) => lines.reduce((s, l) => s + l.h, 0);
   const TAG_H = 18;
-  const head = size ? fitBlock(ctx, size.replace(/ /g, '\u00a0'), maxWidth, 60, 52, 16, 'bold') : [];
-  const body = name ? fitBlock(ctx, name, maxWidth, maxHeight - height(head) - (tags.length ? TAG_H : 0), 32, 16, 'bold') : [];
+  const head = size ? fitBlock(ctx, size.replace(/ /g, '\u00a0'), maxWidth, 70, 60, 16, 'bold') : [];
+  const body = name ? fitBlock(ctx, name, maxWidth, maxHeight - height(head) - (tags.length ? TAG_H : 0), 36, 16, 'bold') : [];
   // Tags nur ganz und nur, solange noch Platz ist
   const room = Math.min(2, Math.floor((maxHeight - height(head) - height(body)) / TAG_H));
   ctx.font = 'normal 16px Arial, sans-serif';
@@ -223,15 +246,15 @@ function applyThreshold(ctx: CanvasRenderingContext2D, width: number, height: nu
 
 type FitLines = (ctx: CanvasRenderingContext2D, maxWidth: number, maxHeight: number) => FittedLine[];
 
-async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm: number, maxTitleLines: 1 | 2 = 2, dotPx = 0, icon: HTMLImageElement | null = null): Promise<string> {
+async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm: number, maxTitleLines: 1 | 2 = 2, dotPx = 0, icon: HTMLImageElement | null = null, tape = 'W24'): Promise<string> {
   const height = LABEL_HEIGHT;
-  const maxWidth = Math.max(mmToPx(Math.max(maxLengthMm, 30)), height + 40);
+  const maxWidth = Math.max(Math.floor((Math.max(maxLengthMm, 30) - 2 * END_MARGIN_MM) * pxPerMm(tape)), height + 40);
 
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D-Kontext nicht verfügbar');
 
-  const qrImg = await renderQr(qrUrl, height - 4);
+  const qrImg = await renderQr(qrUrl, height - 4, dotPx > 0 && findTape(tape) === TAPES.W24); // auf schmalerem Band unlesbar
   const qrX = 2;
   const textX = qrX + qrImg.width + 8;
   const markPx = dotPx || (icon ? ICON_PX : 0);
@@ -286,7 +309,7 @@ async function renderLabel(qrUrl: string, lines: Line[] | FitLines, maxLengthMm:
   }
 
   applyThreshold(ctx, width, height);
-  return canvas.toDataURL('image/png').split(',')[1];
+  return addTapeMargins(canvas, tape);
 }
 
 // 🏷️ Item-Etikett: QR -> /item/{id}, daneben Grösse, Name und Tags. Bewusst
@@ -312,10 +335,11 @@ export async function renderLabelToPng(
   return renderLabel(
     buildItemLabelUrl(origin, item.id),
     withText ? (ctx, width, height) => fitItemLines(ctx, item, width, height) : [],
-    maxLengthMm,
+    dotPx ? Math.min(maxLengthMm, MAX_DOT_LABEL_MM) : maxLengthMm,
     2,
     dotPx,
-    icon
+    icon,
+    tape
   );
 }
 
@@ -325,7 +349,8 @@ export async function renderLocationLabelToPng(
   _ownerName: string,
   origin: string,
   maxLengthMm: number = DEFAULT_LABEL_LENGTH_MM,
-  withText: boolean = true
+  withText: boolean = true,
+  tape: string = 'W24'
 ): Promise<string> {
   return renderLabel(
     buildLocationLabelUrl(origin, loc.id),
@@ -335,7 +360,11 @@ export async function renderLocationLabelToPng(
           { text: loc.code || '', kind: 'mono' },
         ]
       : [],
-    maxLengthMm
+    maxLengthMm,
+    2,
+    0,
+    null,
+    tape
   );
 }
 
@@ -347,7 +376,8 @@ export async function renderLoanLabelToPng(
   loan: LabelLoan,
   ownerName: string,
   origin: string,
-  maxLengthMm: number = 90
+  maxLengthMm: number = 90,
+  tape: string = 'W24'
 ): Promise<string> {
   const fmt = (d?: string | null) => (d ? new Date(d).toLocaleDateString('de-CH') : '');
   const since = fmt(loan.borrowDate);
@@ -362,6 +392,9 @@ export async function renderLoanLabelToPng(
       { text: dateLine, kind: 'small' },
     ],
     maxLengthMm,
-    1
+    1,
+    0,
+    null,
+    tape
   );
 }

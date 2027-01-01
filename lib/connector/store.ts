@@ -1,12 +1,14 @@
 // Datenzugriff der Claude-Verbindung auf dem Server
 import { initializeApp } from 'firebase/app';
-import { addDoc, collection, connectFirestoreEmulator, doc, getDoc, getDocs, getFirestore, query, where, writeBatch } from 'firebase/firestore/lite';
+import { addDoc, collection, connectFirestoreEmulator, doc, getDoc, getDocs, getFirestore, limit, query, runTransaction, where, writeBatch } from 'firebase/firestore/lite';
 import { firebaseConfig } from '../firebaseConfig';
 import { resolveCategories, type CategoryConfig } from '../categories';
 import type { Place } from '../places';
+import { signInServer } from './access';
 import { hashKey } from './key';
 
-const db = getFirestore(initializeApp(firebaseConfig, 'connector'));
+const app = initializeApp(firebaseConfig, 'connector');
+const db = getFirestore(app);
 if (process.env.NEXT_PUBLIC_FIREBASE_EMULATOR === '1') connectFirestoreEmulator(db, '127.0.0.1', 8080);
 
 export type Item = { id: string; name?: string; [key: string]: any };
@@ -18,17 +20,56 @@ function safeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-// Liefert den Workspace, zu dem der Schlüssel gehört, oder null.
-export async function workspaceForKey(key: string): Promise<string | null> {
+export type Access = { workspaceId: string; person: string };
+
+// Liefert Workspace und Person zum Schlüssel, oder null. Schlüssel von früher haben keine Person.
+export async function accessForKey(key: string): Promise<Access | null> {
   const match = key.match(/^([a-z0-9-]{1,100})\.[0-9a-f]{48}$/);
   if (!match) return null;
-  const stored = (await getDoc(doc(db, 'workspaces', match[1], 'settings', 'claude'))).data()?.keyHash;
-  return typeof stored === 'string' && safeEqual(stored, await hashKey(key)) ? match[1] : null;
+  await signInServer(app);
+  const workspace = doc(db, 'workspaces', match[1]);
+  const hash = await hashKey(key);
+  const person = (await getDoc(doc(workspace, 'keys', hash))).data()?.person;
+  if (person) {
+    // Wer nicht mehr Mitglied ist, kommt auch mit seinem Schlüssel nicht mehr rein.
+    const members = (await getDoc(workspace)).data()?.members;
+    return Array.isArray(members) && members.includes(person) ? { workspaceId: match[1], person } : null;
+  }
+  const stored = (await getDoc(doc(workspace, 'settings', 'claude'))).data()?.keyHash;
+  return typeof stored === 'string' && safeEqual(stored, hash) ? { workspaceId: match[1], person: '' } : null;
+}
+
+// Werkstätten von vor der Anmeldung haben Daten, aber keinen Besitzer. Ihn legt
+// SHEDSYNC_OWNERS fest ("name=adresse, name=adresse"), damit niemand sonst sie übernimmt.
+const isDesignatedOwner = (id: string, mail: string) => (process.env.SHEDSYNC_OWNERS || '').split(',')
+  .some((entry) => entry.trim().toLowerCase() === `${id}=${mail}`);
+
+export async function foundWorkspace(id: string, mail: string): Promise<'ok' | 'taken' | 'unclaimed'> {
+  await signInServer(app);
+  const workspace = doc(db, 'workspaces', id);
+  const designated = isDesignatedOwner(id, mail);
+  if (!designated) {
+    const existing = await getDoc(workspace);
+    if (!existing.exists()) {
+      const parts = await Promise.all(['items', 'locations', 'settings', 'loans'].map((name) => getDocs(query(collection(workspace, name), limit(1)))));
+      if (parts.some((p) => !p.empty)) return 'unclaimed';
+    }
+  }
+  return runTransaction(db, async (t) => {
+    const existing = await t.get(workspace);
+    const { owner, members = [] } = existing.data() || {};
+    // Der festgelegte Besitzer gewinnt, falls sich vor den Zugriffsregeln jemand eingetragen hat.
+    if (owner && (owner === mail || !designated)) return members.includes(mail) ? 'ok' : 'taken';
+    t.set(workspace, { owner: mail, members: [mail], createdAt: new Date().toISOString() });
+    return 'ok';
+  });
 }
 
 export class Store {
-  constructor(private workspaceId: string) {}
+  constructor(private workspaceId: string, private person = '') {}
 
+  // Hält fest, für wen die KI zuletzt etwas geändert hat.
+  private stamp = () => (this.person ? { aiBy: this.person, aiAt: new Date().toISOString() } : {});
   private col = (name: string) => collection(db, 'workspaces', this.workspaceId, name);
   private itemRef = (id: string) => doc(this.col('items'), id);
 
@@ -51,7 +92,7 @@ export class Store {
     const batch = writeBatch(db);
     const ids = items.map((data) => {
       const ref = doc(this.col('items'));
-      batch.set(ref, data);
+      batch.set(ref, { ...data, ...this.stamp() });
       return ref.id;
     });
     await batch.commit();
@@ -59,7 +100,7 @@ export class Store {
   }
   async updateItem(id: string, change: Record<string, unknown>, delta = 0) {
     const batch = writeBatch(db);
-    batch.update(this.itemRef(id), change);
+    batch.update(this.itemRef(id), { ...change, ...this.stamp() });
     if (delta !== 0) batch.set(doc(collection(this.itemRef(id), 'movements')), { delta, at: new Date().toISOString() });
     await batch.commit();
   }

@@ -368,6 +368,10 @@ export default function ItemDetail({ params }: { params: Promise<{ id: string }>
                   <Link href={`/locations/${location.id}`} className="text-sm font-bold text-orange-700 hover:underline mb-3">📍 {location.name}</Link>
                 )}
 
+                {item.aiBy && (
+                  <p className="text-xs text-slate-500 mb-3 break-all">Zuletzt per KI geändert für {item.aiBy}, {new Date(item.aiAt).toLocaleDateString('de-CH')}</p>
+                )}
+
                 {item.ean && (
                   <p className="text-xs font-mono font-bold text-slate-400 bg-slate-100 px-2 py-1 rounded-md mb-3 border border-slate-200">
                     EAN: {item.ean}

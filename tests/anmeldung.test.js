@@ -1,0 +1,173 @@
+// Prüft Zugriffsregeln, Werkstatt gründen, KI-Schlüssel und die Oberfläche gegen die
+// Firebase-Emulatoren und eine laufende App (siehe .github/workflows/anmeldung.yml).
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
+import { addDoc, arrayUnion, collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, updateDoc, where } from 'firebase/firestore';
+import { getBytes, ref, uploadString } from 'firebase/storage';
+import { chromium } from 'playwright';
+
+const APP = 'http://127.0.0.1:3000';
+const PROJECT = 'werkstatt-hub';
+const ANNA = 'anna@example.com', BERT = 'bert@example.com', CARLA = 'carla@example.com';
+const makeKey = (id) => `${id}.${randomBytes(24).toString('hex')}`;
+const hash = (key) => createHash('sha256').update(key).digest('hex');
+const oldKey = makeKey('alt-hq');
+let env;
+
+const as = (email, extra = {}) => env.authenticatedContext(email, { email, email_verified: true, ...extra });
+const db = (email) => as(email).firestore();
+const seed = (fn) => env.withSecurityRulesDisabled((c) => fn(c.firestore()));
+
+before(async () => {
+  env = await initializeTestEnvironment({
+    projectId: PROJECT,
+    firestore: { rules: readFileSync('../firestore.rules', 'utf8'), host: '127.0.0.1', port: 8080 },
+    storage: { rules: readFileSync('../storage.rules', 'utf8'), host: '127.0.0.1', port: 9199 },
+  });
+  await env.clearFirestore();
+  await seed(async (d) => {
+    await setDoc(doc(d, 'workspaces/team'), { owner: ANNA, members: [ANNA, BERT] });
+    await setDoc(doc(d, 'workspaces/team/items/i1'), { name: 'Hammer', createdAt: '2026-01-01' });
+    await setDoc(doc(d, 'workspaces/team/settings/claude'), { keyHash: 'x' });
+    await setDoc(doc(d, 'workspaces/alt-hq/items/i1'), { name: 'Altbestand-Säge', category: 'Handwerkzeug', createdAt: '2026-01-01', quantity: 1, locationId: '' });
+    await setDoc(doc(d, 'workspaces/alt-hq/settings/claude'), { keyHash: hash(oldKey), createdAt: '2026-01-01' });
+  });
+});
+after(() => env?.cleanup());
+
+test('Regeln: Fremde und nicht Angemeldete kommen nirgends rein', async () => {
+  const strangers = [env.unauthenticatedContext().firestore(), db(CARLA), as(ANNA, { email_verified: false }).firestore()];
+  for (const d of strangers) {
+    for (const path of ['workspaces/team', 'workspaces/team/items/i1', 'workspaces/team/settings/claude', 'workspaces/alt-hq/items/i1']) await assertFails(getDoc(doc(d, path)));
+    await assertFails(getDocs(collection(d, 'workspaces/team/items')));
+    await assertFails(getDocs(collection(d, 'workspaces')));
+    await assertFails(setDoc(doc(d, 'workspaces/team/items/neu'), { name: 'x' }));
+    await assertFails(setDoc(doc(d, 'workspaces/alt-hq'), { owner: CARLA, members: [CARLA] }));
+    await assertFails(setDoc(doc(d, 'workspaces/team/keys/abc'), { person: CARLA, createdAt: 'x' }));
+  }
+});
+
+test('Regeln: Mitglieder arbeiten, Gross- und Kleinschreibung der Adresse ist egal', async () => {
+  for (const d of [db(BERT), db('Bert@Example.com')]) {
+    await assertSucceeds(getDocs(collection(d, 'workspaces/team/items')));
+    await assertSucceeds(addDoc(collection(d, 'workspaces/team/items/i1/movements'), { delta: 1 }));
+    await assertSucceeds(setDoc(doc(d, 'workspaces/team/settings/main'), { ownerName: 'x' }, { merge: true }));
+    const mine = await assertSucceeds(getDocs(query(collection(d, 'workspaces'), where('members', 'array-contains', BERT))));
+    assert.deepEqual(mine.docs.map((x) => x.id), ['team']);
+  }
+});
+
+test('Regeln: nur der Besitzer verwaltet Mitglieder', async () => {
+  const team = (d) => doc(d, 'workspaces/team');
+  await assertFails(updateDoc(team(db(BERT)), { members: arrayUnion(CARLA) }));
+  await assertFails(updateDoc(team(db(BERT)), { owner: BERT }));
+  await assertFails(updateDoc(team(db(ANNA)), { members: [BERT] }));
+  await assertFails(updateDoc(team(db(ANNA)), { owner: BERT }));
+  await assertFails(deleteDoc(team(db(ANNA))));
+  await assertSucceeds(updateDoc(team(db(ANNA)), { members: arrayUnion(CARLA) }));
+  await assertSucceeds(getDoc(doc(db(CARLA), 'workspaces/team/items/i1')));
+  await assertSucceeds(updateDoc(team(db(ANNA)), { members: [ANNA, BERT] }));
+  await assertFails(getDoc(doc(db(CARLA), 'workspaces/team/items/i1')));
+});
+
+test('Regeln: Schlüssel nur für sich selbst', async () => {
+  await assertFails(setDoc(doc(db(BERT), 'workspaces/team/settings/claude'), { keyHash: 'y' }));
+  await assertFails(deleteDoc(doc(db(BERT), 'workspaces/team/settings/claude')));
+  await assertFails(setDoc(doc(db(BERT), 'workspaces/team/keys/k1'), { person: ANNA, createdAt: 'x' }));
+  await assertSucceeds(setDoc(doc(db(BERT), 'workspaces/team/keys/k1'), { person: BERT, createdAt: 'x' }));
+  await assertSucceeds(setDoc(doc(db(ANNA), 'workspaces/team/keys/k2'), { person: ANNA, createdAt: 'x' }));
+  await assertFails(deleteDoc(doc(db(BERT), 'workspaces/team/keys/k2')));
+  await assertSucceeds(deleteDoc(doc(db(ANNA), 'workspaces/team/keys/k1')));
+});
+
+test('Regeln: Fotos nur für Mitglieder', async () => {
+  const file = (c) => ref(c.storage(), 'workspaces/team/items/foto.txt');
+  await assertSucceeds(uploadString(file(as(BERT)), 'bild'));
+  await assertSucceeds(getBytes(file(as(ANNA))));
+  await assertFails(getBytes(file(as(CARLA))));
+  await assertFails(uploadString(file(env.unauthenticatedContext()), 'bild'));
+});
+
+// Google-Anmeldung im Auth-Emulator
+async function token(email) {
+  const idToken = JSON.stringify({ sub: email, email, email_verified: true });
+  const res = await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=test', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ postBody: `id_token=${encodeURIComponent(idToken)}&providerId=google.com`, requestUri: APP, returnSecureToken: true }),
+  });
+  const body = await res.json();
+  assert.ok(body.idToken, JSON.stringify(body));
+  return body.idToken;
+}
+const found = async (id, bearer) => (await fetch(`${APP}/api/workspaces`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearer}` }, body: JSON.stringify({ id }) })).status;
+
+test('Gründen: bestehende Werkstatt nur für den festgelegten Besitzer', async () => {
+  assert.equal(await found('neu', 'falsch'), 401);
+  assert.equal(await found('alt-hq', await token(BERT)), 403);
+  assert.equal(await found('alt-hq', await token(ANNA)), 200);
+  assert.equal(await found('alt-hq', await token(BERT)), 409);
+  assert.equal(await found('neu', await token(BERT)), 200);
+  assert.equal(await found('neu', await token(CARLA)), 409);
+  assert.equal(await found('Böse/pfad', await token(CARLA)), 400);
+});
+
+async function ask(key, name = 'ueberblick', args = {}) {
+  const res = await fetch(`${APP}/api/claude`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  return { status: res.status, body: await res.text() };
+}
+
+test('KI-Schlüssel: alter gilt weiter, persönlicher endet mit der Mitgliedschaft', async () => {
+  const old = await ask(oldKey);
+  assert.equal(old.status, 200);
+  assert.match(old.body, /Insgesamt 1 Items/);
+  assert.equal((await ask(makeKey('alt-hq'))).status, 401);
+
+  const key = makeKey('team');
+  await setDoc(doc(db(BERT), `workspaces/team/keys/${hash(key)}`), { person: BERT, createdAt: 'x' });
+  assert.equal((await ask(key, 'items_erfassen', { items: [{ name: 'Zange', bestand: 'menge', menge: 1 }] })).status, 200);
+  const saved = await getDocs(query(collection(db(ANNA), 'workspaces/team/items'), where('name', '==', 'Zange')));
+  assert.equal(saved.docs[0]?.data().aiBy, BERT);
+  await updateDoc(doc(db(ANNA), 'workspaces/team'), { members: [ANNA] });
+  assert.equal((await ask(key)).status, 401);
+});
+
+test('Oberfläche: anmelden, öffnen, einladen, Schlüssel erstellen, abmelden', async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  const log = [];
+  page.on('console', (m) => log.push(m.text()));
+  page.on('pageerror', (e) => log.push(String(e)));
+  try {
+    await page.goto(`${APP}/settings`);
+    const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Mit Google anmelden' }).click()]);
+    await popup.waitForLoadState('load');
+    await popup.getByText(ANNA).first().click();
+    await page.getByRole('button', { name: 'alt-hq', exact: true }).click();
+    await page.getByLabel('Google-Adresse').fill('Dora@Example.com');
+    await page.getByRole('button', { name: 'Einladen' }).click();
+    await page.getByText('dora@example.com ist eingeladen').waitFor();
+    await page.getByRole('button', { name: 'Eigenen Schlüssel erstellen' }).click();
+    const key = await page.getByLabel(/API-Schlüssel/).inputValue();
+    assert.equal((await ask(key)).status, 200);
+    await page.screenshot({ path: 'einstellungen.png', fullPage: true });
+    await page.goto(APP);
+    await page.getByText('Altbestand-Säge').first().waitFor();
+    await page.goto(`${APP}/item/i1`);
+    await page.getByRole('heading', { name: 'Altbestand-Säge' }).waitFor();
+    await page.goto(`${APP}/settings`);
+    await page.getByRole('button', { name: /abmelden/ }).click();
+    await page.getByRole('button', { name: 'Mit Google anmelden' }).waitFor();
+  } catch (e) {
+    console.log('Seite:', await page.locator('body').innerText(), '\nKonsole:', log.join('\n'));
+    throw e;
+  } finally {
+    await browser.close();
+  }
+});

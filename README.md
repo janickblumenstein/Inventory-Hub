@@ -52,9 +52,15 @@ ergänzen kann. Eingerichtet wird er in der App unter *Einstellungen → Mit Cla
 sprechen*; in der Datenbank liegt nur der Hash des Schlüssels. Die Werkzeuge
 stehen in `lib/connector/server.ts`.
 
+## Anmeldung mit Google
+
+Mit `NEXT_PUBLIC_LOGIN=google` verlangt die App ein Google-Konto, und jede
+Werkstatt ist nur für ihre Mitglieder offen. Einrichtung Schritt für Schritt in
+[ANMELDUNG.md](ANMELDUNG.md). Getestet wird das in `tests/`.
+
 ## Lokal gegen Testdaten entwickeln
 
-Mit laufenden Firebase-Emulatoren (Firestore auf 8080, Storage auf 9199):
+Mit laufenden Firebase-Emulatoren (Firestore auf 8080, Storage auf 9199, Auth auf 9099):
 
 ```bash
 NEXT_PUBLIC_FIREBASE_EMULATOR=1 npm run dev

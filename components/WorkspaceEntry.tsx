@@ -29,7 +29,7 @@ export default function WorkspaceEntry({ scanned = false }: { scanned?: boolean 
           <input
             type="text"
             aria-label="Name der Werkstatt"
-            placeholder="Workspace-ID (z.B. janick-hq)"
+            placeholder="Workspace-ID (z.B. meine-werkstatt)"
             autoCapitalize="none"
             value={loginInput}
             onChange={(e) => setLoginInput(e.target.value)}

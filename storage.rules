@@ -1,0 +1,11 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /workspaces/{id}/{file=**} {
+      allow read, write: if request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in firestore.get(/databases/(default)/documents/workspaces/$(id)).data.members;
+    }
+  }
+}

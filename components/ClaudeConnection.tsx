@@ -1,9 +1,14 @@
 "use client";
 
 import { useEffect, useState } from 'react';
-import { deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { createKey, hashKey } from '../lib/connector/key';
+import { mailOf } from '../lib/auth';
+import { LOGIN_REQUIRED } from '../lib/login';
+import { useWorkspace } from '../context/WorkspaceContext';
+
+type PersonalKey = { id: string; person: string; createdAt: string };
 
 function CopyRow({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
@@ -28,12 +33,19 @@ export default function ClaudeConnection({ workspaceId }: { workspaceId: string 
   const [createdAt, setCreatedAt] = useState<string | null | undefined>(undefined);
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
+  const [keys, setKeys] = useState<PersonalKey[]>([]);
+  const { user, workspace } = useWorkspace();
+  const me = mailOf(user);
+  const isOwner = !!workspace && workspace.owner === me;
   const ref = doc(db, 'workspaces', workspaceId, 'settings', 'claude');
 
   useEffect(() => {
     getDoc(doc(db, 'workspaces', workspaceId, 'settings', 'claude'))
       .then((snap) => setCreatedAt(snap.data()?.createdAt || null))
       .catch(() => setCreatedAt(null));
+    if (LOGIN_REQUIRED) getDocs(collection(db, 'workspaces', workspaceId, 'keys'))
+      .then((snap) => setKeys(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as PersonalKey)))
+      .catch(() => {});
   }, [workspaceId]);
 
   const run = async (action: () => Promise<void>) => {
@@ -50,6 +62,21 @@ export default function ClaudeConnection({ workspaceId }: { workspaceId: string 
       setKey(next);
       setCreatedAt(now);
     });
+  };
+
+  // Mit Anmeldung hat jede Person eigene Schlüssel, ein neuer lässt die anderen in Ruhe.
+  const createPersonal = () => run(async () => {
+    const next = createKey(workspaceId);
+    const id = await hashKey(next);
+    const entry = { person: me, createdAt: new Date().toISOString() };
+    await setDoc(doc(db, 'workspaces', workspaceId, 'keys', id), entry);
+    setKey(next);
+    setKeys((all) => [...all, { id, ...entry }]);
+  });
+
+  const removePersonal = (k: PersonalKey) => {
+    if (!confirm('Schlüssel löschen? Die KI, die ihn benutzt, kommt dann nicht mehr an das Inventar.')) return;
+    run(async () => { await deleteDoc(doc(db, 'workspaces', workspaceId, 'keys', k.id)); setKey(''); setKeys((all) => all.filter((o) => o.id !== k.id)); });
   };
 
   const disconnect = () => {
@@ -76,13 +103,33 @@ export default function ClaudeConnection({ workspaceId }: { workspaceId: string 
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-3 mt-4">
-        <button type="button" onClick={create} disabled={busy || createdAt === undefined} className="bg-slate-800 text-white text-sm font-bold px-4 py-3 rounded-xl disabled:opacity-50">
-          {createdAt ? 'Neuer Schlüssel' : 'Verbindung einrichten'}
-        </button>
-        {createdAt && <button type="button" onClick={disconnect} disabled={busy} className="text-sm font-bold text-red-700 px-2 py-2">Trennen</button>}
-        {createdAt && !key && <span className="text-xs text-slate-500">Schlüssel vom {new Date(createdAt).toLocaleDateString('de-CH')} aktiv</span>}
-      </div>
+      {LOGIN_REQUIRED ? (
+        <div className="mt-4">
+          <ul className="divide-y divide-slate-100 text-sm text-slate-700">
+            {createdAt && (
+              <li className="flex items-center justify-between gap-3 py-2">
+                <span>Bisheriger gemeinsamer Schlüssel vom {new Date(createdAt).toLocaleDateString('de-CH')}</span>
+                {isOwner && <button type="button" onClick={disconnect} disabled={busy} className="shrink-0 font-bold text-red-700 px-2 py-2">Löschen</button>}
+              </li>
+            )}
+            {keys.map((k) => (
+              <li key={k.id} className="flex items-center justify-between gap-3 py-2">
+                <span className="min-w-0 break-all">{k.person}, vom {new Date(k.createdAt).toLocaleDateString('de-CH')}</span>
+                {(isOwner || k.person === me) && <button type="button" onClick={() => removePersonal(k)} disabled={busy} className="shrink-0 font-bold text-red-700 px-2 py-2">Löschen</button>}
+              </li>
+            ))}
+          </ul>
+          <button type="button" onClick={createPersonal} disabled={busy} className="mt-3 bg-slate-800 text-white text-sm font-bold px-4 py-3 rounded-xl disabled:opacity-50">Eigenen Schlüssel erstellen</button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-3 mt-4">
+          <button type="button" onClick={create} disabled={busy || createdAt === undefined} className="bg-slate-800 text-white text-sm font-bold px-4 py-3 rounded-xl disabled:opacity-50">
+            {createdAt ? 'Neuer Schlüssel' : 'Verbindung einrichten'}
+          </button>
+          {createdAt && <button type="button" onClick={disconnect} disabled={busy} className="text-sm font-bold text-red-700 px-2 py-2">Trennen</button>}
+          {createdAt && !key && <span className="text-xs text-slate-500">Schlüssel vom {new Date(createdAt).toLocaleDateString('de-CH')} aktiv</span>}
+        </div>
+      )}
     </div>
   );
 }
